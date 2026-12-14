@@ -138,6 +138,9 @@ final class BackendClient: ObservableObject {
             let scriptName: String
             switch request.engine {
             case "yue2":        scriptName = "yue2_adapter.sh"
+            // ACE Music V1 Flash（2026-12-14 接）：与另外两条同一套契约，
+            // 它自己会叫醒本机常驻服务（127.0.0.1:23765），跑完把 flac + abc 摆好。
+            case "acemusic":    scriptName = "ace_music_adapter.sh"
             case "stableaudio": scriptName = "stable_audio_adapter.sh"
             case "heartmula":   scriptName = "heartmula_adapter.sh"
             default:            scriptName = "ace_mlx_adapter.sh"

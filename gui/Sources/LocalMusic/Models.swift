@@ -139,13 +139,21 @@ enum EngineKind: String, CaseIterable, Identifiable {
     /// ⇒ 它是**人声/词草稿机**。
     /// ⚠️ 风格只认英文标签（中文标签基本不生效，实测过）；歌词写多长、歌就有多长。
     case heartMuLa = "HeartMuLa"
+    /// ACE Music V1 Flash（2026-12-14 接的第三台，ACE 家开源的本地版）。
+    ///
+    /// 与 YuE2 同属「会唱词 + 出谱」那一类，但两件事不同：
+    ///   ① 谱子是它**先写好的**（ABC，带和弦标记），再照谱唱 —— 不是事后转的；
+    ///   ② 描述**英文最稳**：实测中文描述会被它的规划层理解偏
+    ///      （写「夜晚慢板大提琴」，它给出日式爵士）。
+    /// 本机常驻服务（127.0.0.1:23765），第一次起约 70 秒，之后一直待命。
+    case aceMusic = "ACE Music Flash"
 
     /// 下拉里真正列出来的。
     /// ★ 2026-11-19 用户定盘：这里只放 **ACE-Step 和 YuE2** 两台。
     ///   Stable Audio Medium 挪去「创作台」（Crafting Caster）管氛围配乐；
     ///   HeartMuLa 正式退役（他听完新 ACE 的评价：「伴奏甩了它不知道多少条街」）。
     ///   两个 case 都**故意留着**：能读回旧记录，也在心里留个位置。
-    static var selectable: [EngineKind] { [.aceStep, .yue2] }
+    static var selectable: [EngineKind] { [.yue2, .aceMusic] }
 
     var id: String { rawValue }
     var apiValue: String {
@@ -154,6 +162,7 @@ enum EngineKind: String, CaseIterable, Identifiable {
         case .yue2:       return "yue2"
         case .stableAudio: return "stableaudio"
         case .heartMuLa:  return "heartmula"
+        case .aceMusic:   return "acemusic"
         }
     }
 
@@ -164,6 +173,7 @@ enum EngineKind: String, CaseIterable, Identifiable {
         case .yue2:       return "YuE2 · 一首带人声的歌 + 谱子"
         case .stableAudio: return "Stable Audio Medium · 配乐/氛围，不唱词"
         case .heartMuLa:  return "HeartMuLa · 一首带人声的歌（无谱）"
+        case .aceMusic:   return "ACE Music · 一首带人声的歌 + 谱子（先写谱再唱）"
         }
     }
 
@@ -173,6 +183,7 @@ enum EngineKind: String, CaseIterable, Identifiable {
         case .yue2:       return "会唱出来，还给一份能拿去 Dorico 改的谱子。没插电源不给跑。"
         case .stableAudio: return "几十秒出一段配乐，最长六分多钟。只出音乐，不唱词，也没有谱子。"
         case .heartMuLa:  return "旋律稳、人声干净，但它风格只认英文标签，伴奏是草稿。一首约四分钟。"
+        case .aceMusic:   return "本机整首出歌：会唱词，还给一份带和弦的谱子。描述写英文最稳；90 秒的歌约 1 分半。"
         }
     }
 
@@ -183,16 +194,17 @@ enum EngineKind: String, CaseIterable, Identifiable {
     var usesLyrics: Bool { self != .stableAudio }
 
     /// 这一台会不会顺手给一份谱子。
-    var producesScore: Bool { self == .yue2 }
+    var producesScore: Bool { self == .yue2 || self == .aceMusic }
 
     /// 这一台要不要「时长（秒）」这一格。
     /// HeartMuLa 也要：它那个是**上限**（歌词唱完就收尾），留着才有法控制。
-    var usesDuration: Bool { self == .aceStep || self == .stableAudio || self == .heartMuLa }
+    var usesDuration: Bool { self == .aceStep || self == .stableAudio || self == .heartMuLa || self == .aceMusic }
 
     /// 时长上限：ACE-Step 支持到 600 秒；Stable Audio 官方最长 380 秒；其余按老规矩 300。
     var maxSeconds: Double {
         switch self {
         case .aceStep:     return 600
+        case .aceMusic:    return 600
         case .stableAudio: return 380
         default:           return 300
         }
@@ -304,10 +316,17 @@ struct GenerationItem: Identifiable, Equatable {
     /// 用的是不是 YuE2 —— 列表和播放条上要据此显示「谱子」那个入口。
     var isYue2: Bool { request.engine == "yue2" }
 
+    /// **会出谱**的引擎（YuE2、ACE Music）。
+    ///
+    /// ★ 2026-12-14 补：原来「有没有谱」只认 YuE2（`isYue2`），于是 ACE Music
+    /// 出的 .abc/.xml 明明躺在目录里，界面上却是隐形的 ——「谱子 → ACE」按钮灰着。
+    /// 判「有没有谱」该看**这个引擎会不会出谱**，不该看品牌。
+    var isScoreEngine: Bool { request.engine == "yue2" || request.engine == "acemusic" }
+
     /// 谱子的**基准路径**（不带后缀）：有音频就随音频的名字，
     /// 只出了谱子就随谱子的名字。两者同名同目录，是脚本摆出来的规矩。
     var scoreBase: URL? {
-        guard isYue2, let base = outputPath ?? scorePath else { return nil }
+        guard isScoreEngine, let base = outputPath ?? scorePath else { return nil }
         return URL(fileURLWithPath: base).deletingPathExtension()
     }
 

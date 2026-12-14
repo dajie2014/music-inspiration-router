@@ -61,6 +61,27 @@ done
 [ -n "$PROGRESS" ] || PROGRESS="$OUT_DIR/progress.json"
 mkdir -p "$OUT_DIR" "$LOGDIR" "$(dirname "$PROGRESS")"
 
+# ★ 2026-12-14：ACE-Step 拆了（用户定的：① 量化版，② 不出谱）。
+#   权重已经挪到外盘。旧记录（engine=acestep）还会走到这里 ——
+#   与其让 MLX-Serve 报一句看不懂的加载失败，不如当场说人话。
+MODEL_DIR="$HOME/.mlx-serve/models/ACE-Step-1.5-XL-Turbo-MLX-Serve-8bit"
+if [ ! -d "$MODEL_DIR" ]; then
+  "$PY" - "$PROGRESS" <<'PY'
+import json, os, sys, time
+path = sys.argv[1]
+payload = {"percent": 0, "state": "failed",
+           "message": "这台引擎已经拆了",
+           "detail": "ACE-Step 在 2026-12-14 拆掉了（量化版、也不出谱）。"
+                     "旧记录改选 YuE2 或 ACE Music；要装回来，见 my-songwriter/README.md 的引擎表。",
+           "updated": int(time.time())}
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, ensure_ascii=False)
+os.replace(tmp, path)
+PY
+  die "ACE-Step 已拆（权重不在 ${MODEL_DIR}）" 7
+fi
+
 # 写一条"还没开始"的状态，界面立刻有字可看
 "$PY" - "$PROGRESS" <<'PY'
 import json, os, sys, time

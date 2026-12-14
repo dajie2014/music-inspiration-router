@@ -1765,7 +1765,7 @@ struct ContentView: View {
             // 只有真的在跑导出自检时才这么做，人用走不到这一句。
             // （存哪可以另指：`CS_SCORE_DIR` 会把那个固定文件夹换掉，别弄脏他真正的「文稿」。）
             if vm.selectedID == nil,
-               let pick = vm.items.first(where: { $0.isYue2 && $0.scoreBase != nil }) {
+               let pick = vm.items.first(where: { $0.isScoreEngine && $0.scoreBase != nil }) {
                 vm.select(pick)
             }
             vm.exportScore(as: format == "abc" ? .abc : .xml)
@@ -3241,6 +3241,29 @@ struct ContentView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if vm.engine == .aceMusic {
+                // ── ACE Music V1 Flash（2026-12-14 接）──
+                // 它自己定 BPM、调号、拍号 —— 界面上那几格对它没用，所以这里只留时长。
+                // 谱子是它**先写好的**（ABC，带和弦），再照谱唱；不是 YuE2 那种单向转谱。
+                HStack(spacing: 16) {
+                    labeledInline("时长(秒)") {
+                        TextField("90", value: $vm.form.duration, format: .number)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Palette.textPrimary)
+                            .frame(width: 60)
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .background(box)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                Text("会唱词，还给一份带和弦的谱子（.abc）——它是先写谱、再照谱唱。\n"
+                     + "描述写英文最稳：实测中文描述会被它理解偏（「夜晚慢板大提琴」出成了日式爵士）。\n"
+                     + "90 秒的歌约 1 分半出；最长 10 分钟。BPM 和调号它自己定。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if vm.engine == .heartMuLa {
                 // ── HeartMuLa ──
                 // 它按歌词一句句唱，**词唱完就收尾** —— 所以这个「时长」只是上限，
@@ -3464,6 +3487,8 @@ struct ContentView: View {
                   ? "出一段配乐，不唱词（30 秒约 4–6 秒）"
                   : vm.engine == .heartMuLa
                   ? "出一首带人声的歌：会唱词，没有谱子（三分钟约四分半）"
+                  : vm.engine == .aceMusic
+                  ? "出整首歌：会唱词，谱子（.abc）和音频一起放在同一个文件夹里（90 秒约 1 分半）"
                   : "出这一首")
 
             // 「先出谱子」：**YuE2 那台才有**（ACE-Step 不出谱子）。

@@ -148,14 +148,23 @@ enum ScoreFiles {
     /// XML ↔ ABC。用的是 Wim Vree 那两个老牌脚本（MuseScore 导入 ABC 也用它们）。
     /// 输出与输入**同目录同名**，只换后缀 —— 这是 `abcxml` 自己的规矩。
     @discardableResult
-    static func convert(_ file: URL, to format: ScoreFormat) throws -> URL {
+    static func convert(_ file: URL, to format: ScoreFormat, raw: Bool = false) throws -> URL {
         let tool = converter
         guard FileManager.default.isExecutableFile(atPath: tool.path) else {
             throw Failure.convertFailed("找不到转换器（\(tool.path)）")
         }
         let process = Process()
         process.executableURL = tool
-        process.arguments = [format == .xml ? "to-xml" : "to-abc", file.path]
+        // ★ 2026-12-14：ACE Music 的人声谱面高一个八度、伴奏不高（用户看谱指出），
+        //   所以转 XML 走 abcxml 的 to-xml-vocal —— 只降人声，伴奏不动。
+        //   （to-xml 是给 YuE2 的：人声和伴奏一起降，对它不适用。）
+        let command: String
+        if format == .xml {
+            command = raw ? "to-xml-vocal" : "to-xml"
+        } else {
+            command = "to-abc"
+        }
+        process.arguments = [command, file.path]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -419,7 +428,7 @@ enum ScoreFiles {
         let other: ScoreFormat = (format == .xml) ? .abc : .xml
         let alternate = base.appendingPathExtension(other.ext)
         guard FileManager.default.fileExists(atPath: alternate.path) else { throw Failure.noScore }
-        try convert(alternate, to: format)
+        try convert(alternate, to: format, raw: (item.request.engine == "acemusic"))
         guard FileManager.default.fileExists(atPath: wanted.path) else {
             throw Failure.convertFailed("转完没看到 \(wanted.lastPathComponent)")
         }

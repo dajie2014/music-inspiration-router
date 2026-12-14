@@ -1,0 +1,345 @@
+#!/bin/bash
+# ==============================================================================
+# ace_music_adapter.sh — MIR 与「ACE Music V1 Flash（本机常驻服务）」之间唯一的桥
+#
+# 与 yue2_adapter.sh / ace_mlx_adapter.sh **同一套契约**：
+#   界面写 params.json → 本脚本写 progress.json → 界面读进度、收产物。
+#   退出码也一致：0 成功 / 2 参数错 / 5 生成失败 / 6 超时 / 7 缺环境
+#
+# 它做四件事：
+#   1. 确认本机 ACE Music 服务在（没起就起；模型装进内存约 70 秒）
+#   2. 把界面的参数翻成 `acemusic run` 的命令行（歌词走临时文件，时长/种子照传）
+#   3. 一边跑一边把它的 "Audio: N s" 翻成 0-100 的进度
+#   4. 收尾把 音频(.flac) 和 谱子(.abc) 摆进这次新建的文件夹，并把两份路径报给界面
+#
+# ★ 谱子是真的：ACE Music 先写一份 ABC（旋律 + 和弦），再照它唱。
+#   器乐版也有谱 —— 人声那条线是整小节休止。
+# ★ 歌词：它认 [Verse]/[Chorus] 这类段落标签，也认纯文本。界面照传，不擅自改。
+# ★ 提示词语言：英文最稳。实测中文描述会被它的规划层理解偏
+#   （写「夜晚慢板大提琴」，它给出一首日式爵士）。这里照原样传、不偷偷翻 ——
+#   翻错了人也不知道。
+# ★ 服务默认常驻、跑完不卸载（重装一次 70 秒，比跑一首歌还贵）。
+#   想让它跑完就退：设 ACE_MUSIC_STOP_AFTER=1。内存紧张时也可手动
+#   `~/.local/bin/acemusic service stop`。
+#
+# 用法：
+#   ./ace_music_adapter.sh --params <参数.json> --out-dir <目录> --progress <progress.json>
+#
+# 参数 JSON（与另外几条共用）：
+#   { "prompt": "风格描述", "lyrics": "歌词或 [Instrumental]", "duration": 90,
+#     "seed": 42, "title": "这一首叫什么", "language": "zh" }
+#   bpm / keyscale / timesignature 它不认 —— 曲子自己定调，传了也不看。
+# ==============================================================================
+
+set -uo pipefail
+set +m
+
+# ------------------------------ 可配置区 --------------------------------------
+# 服务加载最多等多久（秒）。冷启动实测约 70 秒，给到 5 分钟够宽松。
+SERVICE_WAIT_SECONDS=300
+# 出歌本身的护栏（秒）：按时长算（约 1 倍实时，留足余量），再加 5 分钟打底。
+WATCHDOG_BASE=300
+# -----------------------------------------------------------------------------
+
+PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
+PY=/usr/bin/python3
+
+PARAMS=""
+OUT_DIR=""
+PROGRESS=""
+
+die() { printf '%s\n' "[ace_music_adapter] $1" >&2; exit "${2:-2}"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --params)    PARAMS="${2:-}"; shift 2 ;;
+    --out-dir)   OUT_DIR="${2:-}"; shift 2 ;;
+    --progress)  PROGRESS="${2:-}"; shift 2 ;;
+    -h|--help)   sed -n '2,40p' "$0"; exit 0 ;;
+    *)           die "不认识的参数：$1" ;;
+  esac
+done
+
+[ -n "$PARAMS" ] || die "缺少 --params <参数.json>"
+[ -f "$PARAMS" ] || die "参数文件不存在：$PARAMS"
+
+# 路径一律先解析成绝对路径（相对路径在中途 cd 之后会变成另一条路 ——
+# yue2_adapter.sh 里记过这条教训，这里照办）。
+PARAMS="$(cd "$(dirname "$PARAMS")" && pwd)/$(basename "$PARAMS")"
+OUT_DIR="${OUT_DIR:-$PROJECT_ROOT/output}"
+PROGRESS="${PROGRESS:-$OUT_DIR/progress.json}"
+mkdir -p "$OUT_DIR" || die "建不了输出目录：$OUT_DIR"
+mkdir -p "$(dirname "$PROGRESS")"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+PROGRESS="$(cd "$(dirname "$PROGRESS")" && pwd)/$(basename "$PROGRESS")"
+
+RUN_DIR="$OUT_DIR/.acm"          # 杂项放隐藏子目录，界面扫历史时会跳过
+mkdir -p "$RUN_DIR"
+LOG="$RUN_DIR/last-run.log"
+
+# ------------------------------ 工具 ----------------------------------------
+
+json_escape() { "$PY" -c 'import json,sys;print(json.dumps(sys.argv[1])[1:-1])' "$1"; }
+
+read_param() {
+  "$PY" -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("")
+    sys.exit(0)
+v = d.get(sys.argv[2], "")
+print(v if v is not None else "")
+' "$PARAMS" "$1"
+}
+
+# ------------------------------ 进度文件 --------------------------------------
+
+LAST_PERCENT=0
+
+# write_progress <percent> <state> <message> [<output 的 JSON 值>] [<score 的 JSON 值>] [<detail>]
+# 原子写入 + python 拼 JSON + 自检 —— 与 yue2_adapter.sh 同一套（手工拼 JSON 会错得特别安静）。
+write_progress() {
+  local pct="$1" state="$2" msg="$3" out="${4:-null}" score="${5:-null}" detail="${6:-}"
+  local tmp="${PROGRESS}.tmp"
+  "$PY" - "$pct" "$state" "$msg" "$out" "$score" "$detail" > "$tmp" <<'JSONEOF'
+import json, sys, time
+if len(sys.argv) != 7:
+    sys.exit("write_progress 参数个数不对（%d 个）" % (len(sys.argv) - 1))
+pct, state, msg, out, score, detail = sys.argv[1:7]
+doc = ('{"percent":%d,"state":%s,"message":%s,"detail":%s,"updated":%d,"output":%s,"score":%s}'
+       % (int(pct), json.dumps(state), json.dumps(msg), json.dumps(detail),
+          int(time.time()), out, score))
+json.loads(doc)
+print(doc)
+JSONEOF
+  [ -s "$tmp" ] && mv -f "$tmp" "$PROGRESS"
+}
+
+set_percent() {
+  local pct="$1" msg="$2" detail="${3:-}"
+  [ "$pct" -lt "$LAST_PERCENT" ] && pct="$LAST_PERCENT"
+  LAST_PERCENT="$pct"
+  write_progress "$pct" "running" "$msg" "null" "null" "$detail"
+}
+
+# ------------------------------ 参数翻译 -------------------------------------
+
+PROMPT="$(read_param prompt)"
+LYRICS="$(read_param lyrics)"
+TITLE="$(read_param title)"
+DUR_RAW="$(read_param duration)"
+SEED_RAW="$(read_param seed)"
+
+[ -n "$PROMPT" ] || die "描述是空的 —— 至少写一句风格" 2
+
+DUR="$(printf '%s' "$DUR_RAW" | "$PY" -c 'import sys
+try:
+    v = float(sys.stdin.read().strip() or 60)
+except Exception:
+    v = 60.0
+print(int(max(10, min(600, round(v)))))')"
+SEED="$(printf '%s' "$SEED_RAW" | "$PY" -c 'import sys
+try:
+    v = int(float(sys.stdin.read().strip() or -1))
+except Exception:
+    v = -1
+print(v)')"
+[ "$SEED" -lt 0 ] && SEED=$(( (RANDOM << 15) ^ RANDOM ))
+
+# 歌词：[Instrumental] / 空 = 不唱
+LYR_FILE=""
+if [ -n "$LYRICS" ] && [ "$LYRICS" != "[Instrumental]" ]; then
+  LYR_FILE="$RUN_DIR/lyrics.txt"
+  printf '%s\n' "$LYRICS" > "$LYR_FILE"
+fi
+
+# ------------------------------ 引擎在位？ ------------------------------------
+
+ACEMUSIC="${ACEMUSIC_BIN:-$HOME/.local/bin/acemusic}"
+[ -x "$ACEMUSIC" ] || ACEMUSIC="$(command -v acemusic 2>/dev/null || true)"
+[ -n "$ACEMUSIC" ] && [ -x "$ACEMUSIC" ] || die "找不到 acemusic（ACE Music V1 Flash 没装？）" 7
+
+write_progress 0 "running" "正在启动…" "null" "null" "先把本机引擎叫醒，马上就有下文"
+
+readiness() {
+  "$ACEMUSIC" ps --json 2>/dev/null | "$PY" -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("readiness", "") or "")
+except Exception:
+    print("")' 2>/dev/null
+}
+
+SERVICE_STARTED=0
+STATE="$(readiness)"
+if [ "$STATE" != "ready" ]; then
+  set_percent 2 "正在加载 ACE Music 模型" "第一次约一分多钟；之后它会一直待命"
+  "$ACEMUSIC" service start > "$LOG" 2>&1 &
+  START_PID=$!
+  WAITED=0
+  while [ "$WAITED" -lt "$SERVICE_WAIT_SECONDS" ]; do
+    s="$(readiness)"
+    case "$s" in
+      ready) break ;;
+      warming) set_percent 4 "模型正在装进内存" "快好了" ;;
+      *) : ;;
+    esac
+    kill -0 "$START_PID" 2>/dev/null || break
+    sleep 2
+    WAITED=$((WAITED + 2))
+  done
+  kill -0 "$START_PID" 2>/dev/null && SERVICE_STARTED=1
+  if [ "$(readiness)" != "ready" ]; then
+    write_progress "$LAST_PERCENT" "failed" "引擎没起来" "null" "null" \
+      "日志在 my-songwriter/logs/ —— 通常是模型没下全，或端口被占"
+    die "ACE Music 服务起不来（看 $LOG）" 7
+  fi
+fi
+
+# ------------------------------ 出歌 ------------------------------------------
+
+set_percent 5 "模型就绪，开始写歌" "它先写一份谱子，再照谱唱"
+
+TMP_FLAC="$RUN_DIR/take.flac"
+RESULT_JSON="$RUN_DIR/result.json"
+RUN_LOG="$RUN_DIR/run.log"
+rm -f "$TMP_FLAC" "$RUN_DIR/take.abc" "$RESULT_JSON"
+
+ARGS=(run)
+ARGS+=("$PROMPT")
+ARGS+=(-o "$TMP_FLAC" --json --duration "$DUR" --seed "$SEED" --abc)
+[ -n "$LYR_FILE" ] && ARGS+=(--lyrics-file "$LYR_FILE")
+
+WATCHDOG=$(( DUR * 2 + WATCHDOG_BASE ))
+
+"$ACEMUSIC" "${ARGS[@]}" > "$RESULT_JSON" 2> "$RUN_LOG" &
+RUN_PID=$!
+
+# 到点就杀 —— 防卡死，不是性能估计。
+# 用一个普通的计时循环，不另起后台杀手：后者被 kill 时 bash 会往 stderr
+# 打一行 "Terminated: 15"，看着像出错，其实一切正常（实测踩到过）。
+START_TS=$(date +%s)
+TIMEOUT=0
+while kill -0 "$RUN_PID" 2>/dev/null; do
+  NOW=$(date +%s)
+  if [ $((NOW - START_TS)) -ge "$WATCHDOG" ]; then
+    echo "[adapter] 超过 ${WATCHDOG} 秒，已中止" >> "$RUN_LOG"
+    kill -TERM "$RUN_PID" 2>/dev/null
+    TIMEOUT=1
+    break
+  fi
+  SECS="$(grep -o 'Audio: [0-9.]* s' "$RUN_LOG" 2>/dev/null \
+          | tail -1 | sed -E 's/Audio: ([0-9.]+) s/\1/' | cut -d. -f1)"
+  if [ -n "$SECS" ] && [ "$SECS" -gt 0 ] 2>/dev/null; then
+    PCT=$(( 5 + 90 * SECS / DUR ))
+    [ "$PCT" -gt 95 ] && PCT=95
+    set_percent "$PCT" "正在写第 ${SECS} 秒 / 共 ${DUR} 秒" "边写边能听，写完就落盘"
+  fi
+  sleep 1
+done
+
+wait "$RUN_PID"
+RC=$?
+[ "$TIMEOUT" = "1" ] && RC=6
+
+if [ "$RC" -ne 0 ]; then
+  MSG="生成失败（退出码 ${RC}）"
+  case "$RC" in
+    6|15|143) MSG="等太久，已经中止（超过 ${WATCHDOG} 秒）"; RC=6 ;;
+    *)        RC=5 ;;
+  esac
+  write_progress "$LAST_PERCENT" "failed" "$MSG" "null" "null" \
+    "日志在 output 那一格的 .acm/ 里（run.log）"
+  exit "$RC"
+fi
+
+# ------------------------------ 收尾 ------------------------------------------
+
+FILE="$("$PY" -c '
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("file", "") or "")
+except Exception:
+    print("")' "$RESULT_JSON")"
+SCORE_FILE="$("$PY" -c '
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("score_file", "") or "")
+except Exception:
+    print("")' "$RESULT_JSON")"
+
+[ -f "$FILE" ] || die "跑完了，但没找到音频文件（$FILE）" 5
+
+safe_stem() {
+  local s="$1"
+  s="${s//\//_}"; s="${s//:/_}"; s="${s//$'\n'/ }"
+  printf '%s' "$s"
+}
+STEM="$(safe_stem "$TITLE")"
+[ -n "$STEM" ] || STEM="$(date +%Y%m%d-%H%M%S)"
+
+OUT_AUDIO="$OUT_DIR/$STEM.flac"
+OUT_ABC="$OUT_DIR/$STEM.abc"
+cp -f "$FILE" "$OUT_AUDIO" || { write_progress "$LAST_PERCENT" "failed" "音频拷不过来"; exit 5; }
+
+SCORE_JSON="null"
+XML_NOTE=""
+if [ -n "$SCORE_FILE" ] && [ -f "$SCORE_FILE" ]; then
+  cp -f "$SCORE_FILE" "$OUT_ABC"
+  SCORE_JSON="\"$(json_escape "$OUT_ABC")\""
+
+  # ── ABC → MusicXML（给 Dorico）────────────────────────────────────────────
+  #
+  # ★ 2026-12-14 校准：**不走 `abcxml to-xml`**。那条路会按 YuE2 的老规矩
+  #   把人声和伴奏各降一个八度（abcxml 里写死 `voice_octave.py … -1 --part all`）——
+  #   YuE2 是「谱面高八度、实音低八度」的记法，ACE Music 不是：它写下的音高
+  #   就是谱面的音高。拿老规矩去降，等于给 Dorico 塞一份错谱。
+  #   所以直接调底层的 abc2xml.py（同一个转换引擎、只是不搬八度），原样转。
+  ABC2XML="$PROJECT_ROOT/../yue2-local/tools/abc2xml/abc2xml_271/abc2xml.py"
+  if [ -f "$ABC2XML" ]; then
+    if "$PY" "$ABC2XML" -o "$RUN_DIR" "$RUN_DIR/take.abc" >/dev/null 2>&1 \
+       && [ -f "$RUN_DIR/take.xml" ]; then
+      cp -f "$RUN_DIR/take.xml" "$OUT_DIR/$STEM.xml"
+      XML_NOTE="yes"
+
+      # ★ 2026-12-14 用户看谱指出：**vocal 声部高了一个八度**。
+      #   它的人声谱面也是高八度记法（与 YuE2 同），但伴奏不是 ——
+      #   所以只降人声（voice_octave --part vocal），伴奏一个音都不动。
+      VOICE_OCT="$PROJECT_ROOT/../yue2-local/tools/voice_octave.py"
+      if [ -f "$VOICE_OCT" ]; then
+        "$PY" "$VOICE_OCT" "$OUT_DIR/$STEM.xml" -1 --part vocal >/dev/null 2>&1 || true
+      fi
+
+      # ★ 2026-12-14 用户要的：**谱上要带词**。
+      #   ACE Music 自己不写 `w:` 行（实测 0 条），但词是我们给它的，
+      #   所以生成后用 MIR 现成的 scripts/attach_lyrics.py 把词贴进 XML ——
+      #   它管着「一字一音、连音线不占新字、字多摊开、字少循环」这些规矩，
+      #   而且 ACE Music 的谱一根圆滑线都没有，不存在该合并而猜错的地方。
+      ATTACH_LYRICS="$PROJECT_ROOT/scripts/attach_lyrics.py"
+      if [ -n "$LYR_FILE" ] && [ -f "$ATTACH_LYRICS" ]; then
+        if "$PY" "$ATTACH_LYRICS" "$OUT_ABC" "$OUT_DIR/$STEM.xml" "$LYR_FILE" >/dev/null 2>&1; then
+          LYR_ON_SCORE="yes"
+        fi
+      fi
+    fi
+  fi
+fi
+
+# 跑完就退（可选）
+if [ "${ACE_MUSIC_STOP_AFTER:-0}" = "1" ]; then
+  "$ACEMUSIC" service stop >/dev/null 2>&1 || true
+fi
+
+DETAIL="音频、谱子（.abc，带和弦）都在这次新建的文件夹里"
+[ -n "${XML_NOTE:-}" ] && DETAIL="${DETAIL}；给 Dorico 的 .xml 也在（音高原样，没有挪八度）"
+[ -n "${LYR_ON_SCORE:-}" ] && DETAIL="${DETAIL}；谱上带词"
+[ -n "$LYR_FILE" ] && DETAIL="${DETAIL}；照你给的词唱的"
+
+write_progress 100 "done" "出好了：${DUR} 秒" \
+  "\"$(json_escape "$OUT_AUDIO")\"" "$SCORE_JSON" "$DETAIL"
+
+echo "[ace_music_adapter] 音频：$OUT_AUDIO"
+[ -n "$SCORE_FILE" ] && echo "[ace_music_adapter] 谱子：$OUT_ABC"
+exit 0

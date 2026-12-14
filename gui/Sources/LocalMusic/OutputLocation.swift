@@ -31,11 +31,22 @@ enum OutputLocation {
         if let override = ProcessInfo.processInfo.environment["CS_OUTPUT_DIR"], !override.isEmpty {
             return URL(fileURLWithPath: NSString(string: override).expandingTildeInPath)
         }
+        let local = projectRoot.appendingPathComponent("output")
+
         let custom = customPath
-        guard !custom.isEmpty else {
-            return projectRoot.appendingPathComponent("output")
+        guard !custom.isEmpty else { return local }
+
+        // ★ 2026-12-14 用户要的：「一个没有就用另外一个」。
+        //   他挑的位置在外盘（REBIRTH/MI/Songs）。**外盘没插时整条路径不存在**，
+        //   以前会往不存在的目录里写 → 直接失败。现在落到内盘的 output/，
+        //   至少能出东西；界面上的位置会跟着变，人看得出存哪了。
+        let target = URL(fileURLWithPath: NSString(string: custom).expandingTildeInPath)
+        let parent = target.deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: parent.path),
+           FileManager.default.isWritableFile(atPath: parent.path) {
+            return target
         }
-        return URL(fileURLWithPath: NSString(string: custom).expandingTildeInPath)
+        return local
     }
 
     /// 给人看的样子（家目录缩成 `~`，长路径不至于把窗口撑开）。

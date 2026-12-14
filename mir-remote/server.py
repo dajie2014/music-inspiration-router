@@ -88,6 +88,7 @@ def reqlog(kind, client, detail=""):
 ENGINE_RUNNING_PATTERNS = (
     "ace_mlx_adapter.sh",
     "yue2_adapter.sh",
+    "ace_music_adapter.sh",      # ACE Music V1 Flash（2026-12-14 接）
     "stable_audio_adapter.sh",   # 入口已撤，但手动跑时也要算"有活"
     "render_adapter.sh",          # 旧 PyTorch 那条，同理
 )
@@ -129,24 +130,11 @@ class WriteError(Exception):
 # ⚠️ local 一律 true —— 四台全是本机推理。偷偷调云端等于把这件事的价值抽掉。
 
 ENGINES = [
-    {
-        "id": "acestep",
-        "title": "成曲",
-        "hint": "完整编曲，唱得准；也能出纯器乐",
-        "eta_hint": "90 秒的歌约 30 秒出",
-        "script": "ace_mlx_adapter.sh",
-        "outputs": ["audio:wav"],
-        # 2026-11-19 换的引擎：本机 MLX 上的 ACE-Step 1.5 XL Turbo 8bit。
-        # 不再查 python_embeded / checkpoints（那套已经退役）。
-        "needs": ["/Applications/MLX-Serve.app",
-                  "~/.mlx-serve/models/ACE-Step-1.5-XL-Turbo-MLX-Serve-8bit"],
-        "lyrics": True,
-        "style": "text",
-        "steps": None,            # 8 步固定，没有档位可挑
-        "duration": {"min": 10, "max": 600, "default": 90},
-        "eta": None,
-        "presets": ["流行女声", "流行男声", "民谣", "摇滚", "爵士", "古风", "电子", "电影配乐"],
-    },
+    # 2026-12-14 拆掉 ACE-Step（用户定的，理由两条）：
+    #   ① 它是量化版（8bit），② 它不出谱。
+    # 脚本、权重、memory_guard 都还留着；权重挪到了 /Volumes/REBIRTH/_removed/。
+    # 要装回来：恢复这一段 + 把权重挪回 ~/.mlx-serve/models/。
+    # 旧记录 engine=acestep 在 GUI 侧会见到一句人话提示（ace_mlx_adapter.sh 里）。
     {
         "id": "yue2",
         "title": "写歌",
@@ -161,6 +149,34 @@ ENGINES = [
         "duration": None,
         "eta": {8: 300, 32: 700},
         "presets": ["流行女声", "流行男声", "民谣", "爵士", "Bossa Nova", "古风", "电子", "电影配乐"],
+    },
+    {
+        "id": "acemusic",
+        "title": "ACE Music",
+        "hint": "会唱词，还给谱子；描述写得越细，它跟得越准",
+        "eta_hint": "90 秒的歌约 1 分半出",
+        "script": "ace_music_adapter.sh",
+        "outputs": ["audio:flac", "score:abc"],
+        # 2026-12-14 接的第三台：ACE Music V1 Flash 本机常驻服务（127.0.0.1:23765）。
+        # 它是 ACE 家开源的本地版：2B 循环 Transformer + DiT + 解码器，MLX 4bit。
+        # 模型 10 GB，服务第一次起约 70 秒，之后一直待命。
+        # ★ 谱子是它自己先写的（ABC，带和弦），不是事后转的。
+        # ★ 提示词**英文最稳**：实测中文描述会被规划层理解偏（夜晚慢板大提琴 → 日式爵士）。
+        #   所以 presets 直接给英文短句，点了就能用。
+        "needs": ["~/.local/bin/acemusic"],
+        "lyrics": True,
+        "style": "text",
+        "steps": None,
+        "duration": {"min": 10, "max": 600, "default": 90},
+        "eta": None,
+        "presets": [
+            "warm piano ballad, female vocal, 82 bpm",
+            "modern Mandarin pop, acoustic guitar, male vocal, 95 bpm",
+            "jazz trio, upright bass, brushed drums, warm piano",
+            "cinematic orchestra, sweeping strings, instrumental",
+            "acoustic folk, fingerpicked guitar, intimate male vocal",
+            "Chinese guzheng and dizi, cinematic strings, 75 bpm",
+        ],
     },
 ]
 
