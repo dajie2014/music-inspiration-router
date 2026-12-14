@@ -281,14 +281,15 @@ STEM="$(safe_stem "$TITLE")"
 [ -n "$STEM" ] || STEM="$(date +%Y%m%d-%H%M%S)"
 
 OUT_AUDIO="$OUT_DIR/$STEM.flac"
-OUT_ABC="$OUT_DIR/$STEM.abc"
 cp -f "$FILE" "$OUT_AUDIO" || { write_progress "$LAST_PERCENT" "failed" "音频拷不过来"; exit 5; }
 
 SCORE_JSON="null"
 XML_NOTE=""
 if [ -n "$SCORE_FILE" ] && [ -f "$SCORE_FILE" ]; then
-  cp -f "$SCORE_FILE" "$OUT_ABC"
-  SCORE_JSON="\"$(json_escape "$OUT_ABC")\""
+  # ★ 2026-12-14 用户要的：**ABC 不用给他看，只给系统用**。
+  #   ABC 留在隐藏目录 .acm/ 里（喂回引擎、贴词都要它），
+  #   根目录只摆给人看的：音频 + MusicXML。
+  SCORE_JSON="\"$(json_escape "$RUN_DIR/take.abc")\""
 
   # ── ABC → MusicXML（给 Dorico）────────────────────────────────────────────
   #
@@ -303,6 +304,7 @@ if [ -n "$SCORE_FILE" ] && [ -f "$SCORE_FILE" ]; then
        && [ -f "$RUN_DIR/take.xml" ]; then
       cp -f "$RUN_DIR/take.xml" "$OUT_DIR/$STEM.xml"
       XML_NOTE="yes"
+      SCORE_JSON="\"$(json_escape "$OUT_DIR/$STEM.xml")\""
 
       # ★ 2026-12-14 用户看谱指出：**vocal 声部高了一个八度**。
       #   它的人声谱面也是高八度记法（与 YuE2 同），但伴奏不是 ——
@@ -319,7 +321,7 @@ if [ -n "$SCORE_FILE" ] && [ -f "$SCORE_FILE" ]; then
       #   而且 ACE Music 的谱一根圆滑线都没有，不存在该合并而猜错的地方。
       ATTACH_LYRICS="$PROJECT_ROOT/scripts/attach_lyrics.py"
       if [ -n "$LYR_FILE" ] && [ -f "$ATTACH_LYRICS" ]; then
-        if "$PY" "$ATTACH_LYRICS" "$OUT_ABC" "$OUT_DIR/$STEM.xml" "$LYR_FILE" >/dev/null 2>&1; then
+        if "$PY" "$ATTACH_LYRICS" "$RUN_DIR/take.abc" "$OUT_DIR/$STEM.xml" "$LYR_FILE" >/dev/null 2>&1; then
           LYR_ON_SCORE="yes"
         fi
       fi
@@ -341,5 +343,11 @@ write_progress 100 "done" "出好了：${DUR} 秒" \
   "\"$(json_escape "$OUT_AUDIO")\"" "$SCORE_JSON" "$DETAIL"
 
 echo "[ace_music_adapter] 音频：$OUT_AUDIO"
-[ -n "$SCORE_FILE" ] && echo "[ace_music_adapter] 谱子：$OUT_ABC"
+[ -n "$SCORE_FILE" ] && echo "[ace_music_adapter] 谱子：$OUT_DIR/$STEM.xml"
+
+# ★ 2026-12-14 用户要的：生成完**自动把文件夹开下来**。
+#   设 ACE_MUSIC_OPEN_FOLDER=0 可关掉（命令行批量跑的时候用）。
+if [ "${ACE_MUSIC_OPEN_FOLDER:-1}" = "1" ]; then
+  /usr/bin/open "$OUT_DIR" >/dev/null 2>&1 || true
+fi
 exit 0
