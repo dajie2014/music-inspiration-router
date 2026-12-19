@@ -9,6 +9,12 @@
 # 它做四件事：
 #   1. 确认本机 ACE Music 服务在（没起就起；模型装进内存约 70 秒）
 #   2. 把界面的参数翻成 `acemusic run` 的命令行（歌词走临时文件，时长/种子照传）
+#      ★ 2026-12-19：三种走法 ——
+#        · 普通生成：先写谱、再照谱唱（--abc）
+#        · 改好的谱 → 照谱重唱：params 的 abc_path（ABC 原样传；MusicXML 先转 ABC，
+#          只把人声升回高八度 —— 见 scripts/abc_octave_voice.py）→ --score
+#        · 丢一段录音 → 翻唱：params 的 cover_audio → --cover（ACE Music 自己叫
+#          SheetSage2 把录音听写成谱，再照新风格重唱；时长跟着录音走）
 #   3. 一边跑一边把它的 "Audio: N s" 翻成 0-100 的进度
 #   4. 收尾把 音频(.flac) 和 谱子(.abc) 摆进这次新建的文件夹，并把两份路径报给界面
 #
@@ -155,6 +161,79 @@ if [ -n "$LYRICS" ] && [ "$LYRICS" != "[Instrumental]" ]; then
   printf '%s\n' "$LYRICS" > "$LYR_FILE"
 fi
 
+# ------------------------------ 翻唱 / 照谱（2026-12-19） --------------------
+# ★ 两个还是一个新接口，都是 ACE Music 0.3.2 起开放、本机 2026-12-19 才备齐的：
+#   · cover_audio：一段参考录音 → --cover。ACE Music 自己调 SheetSage2 听写成谱再翻唱。
+#     时长**跟着录音**，不认界面上的「时长」格。
+#   · abc_path：一份改好的谱 → --score。ABC 原样交；MusicXML 先转 ABC（to-abc-raw，
+#     不搬八度），**只把人声（Vocal）升回高八度** —— ACE Music 的人声谱面是高八度记法，
+#     伴奏不是；`abcxml to-abc` 是两条一起升（YuE2 的规矩），对 ACE 会把伴奏抬高八度。
+
+COVER_AUDIO="$(read_param cover_audio)"
+ABC_PATH="$(read_param abc_path)"
+COVER_MODE=0
+SCORE_ABC=""
+
+resolve_param_path() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *)  printf '%s/%s' "$(cd "$(dirname "$PARAMS")" && pwd)" "$1" ;;
+  esac
+}
+
+if [ -n "$COVER_AUDIO" ]; then
+  COVER_AUDIO="$(resolve_param_path "$COVER_AUDIO")"
+  [ -f "$COVER_AUDIO" ] || die "找不到参考录音：$COVER_AUDIO" 2
+  COVER_MODE=1
+  # 时长：给进度条和看门狗用（引擎那边自己会按录音长度出）
+  COVER_SECS=""
+  if [ -x /opt/homebrew/bin/ffprobe ]; then
+    COVER_SECS="$(/opt/homebrew/bin/ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$COVER_AUDIO" 2>/dev/null | head -1)"
+  fi
+  if [ -z "$COVER_SECS" ] && [ -x /usr/bin/afinfo ]; then
+    COVER_SECS="$(/usr/bin/afinfo "$COVER_AUDIO" 2>/dev/null | awk -F': ' '/estimated duration/{print $2; exit}')"
+  fi
+  if [ -n "$COVER_SECS" ]; then
+    DUR="$(printf '%s' "$COVER_SECS" | "$PY" -c 'import re,sys
+s=sys.stdin.read().strip()
+m=re.search(r"[0-9]+(?:\.[0-9]+)?", s)
+v=float(m.group(0)) if m else 90.0
+print(int(max(1, min(600, round(v)))))')"
+  fi
+fi
+
+if [ "$COVER_MODE" = 0 ] && [ -n "$ABC_PATH" ]; then
+  ABC_PATH="$(resolve_param_path "$ABC_PATH")"
+  [ -f "$ABC_PATH" ] || die "找不到谱子文件：$ABC_PATH" 2
+  ext="$(printf '%s' "$ABC_PATH" | tr 'A-Z' 'a-z')"
+  case "$ext" in
+    *.xml|*.musicxml|*.mxl)
+      ABCXML="$PROJECT_ROOT/../yue2-local/abcxml"
+      [ -f "$ABCXML" ] || ABCXML="$HOME/Documents/deepseek-harness/default-workspace/yue2-local/abcxml"
+      [ -f "$ABCXML" ] || die "找不到 ABC ↔ MusicXML 转换工具（abcxml）" 7
+      STAGE="$RUN_DIR/score-src.${ext##*.}"
+      cp -f "$ABC_PATH" "$STAGE"
+      tmp_abc="${STAGE%.*}.abc"
+      rm -f "$tmp_abc"
+      "$ABCXML" to-abc-raw "$STAGE" >/dev/null 2>&1 || true
+      [ -f "$tmp_abc" ] || die "这份 XML 转不成 ABC（$ABC_PATH）" 2
+      OCT_TOOL="$PROJECT_ROOT/scripts/abc_octave_voice.py"
+      if [ -f "$OCT_TOOL" ] && "$PY" "$OCT_TOOL" "$tmp_abc" "$RUN_DIR/score-follow.abc" --voice vocal --octaves +1 >/dev/null 2>&1; then
+        SCORE_ABC="$RUN_DIR/score-follow.abc"
+      else
+        SCORE_ABC="$tmp_abc"
+      fi
+      ;;
+    *.abc)
+      cp -f "$ABC_PATH" "$RUN_DIR/score-follow.abc"
+      SCORE_ABC="$RUN_DIR/score-follow.abc"
+      ;;
+    *)
+      die "谱子格式不认（只认 .xml / .musicxml / .mxl / .abc）：$ABC_PATH" 2
+      ;;
+  esac
+fi
+
 # ------------------------------ 引擎在位？ ------------------------------------
 
 ACEMUSIC="${ACEMUSIC_BIN:-$HOME/.local/bin/acemusic}"
@@ -200,16 +279,27 @@ fi
 
 # ------------------------------ 出歌 ------------------------------------------
 
-set_percent 5 "模型就绪，开始写歌" "它先写一份谱子，再照谱唱"
+if [ "$COVER_MODE" = 1 ]; then
+  set_percent 5 "模型就绪，开始翻唱" "先把这段录音听写成谱（本机 SheetSage2），再照新风格重唱"
+elif [ -n "$SCORE_ABC" ]; then
+  set_percent 5 "模型就绪，照你给的谱写歌" "谱子当条件，旋律照它来"
+else
+  set_percent 5 "模型就绪，开始写歌" "它先写一份谱子，再照谱唱"
+fi
 
 TMP_FLAC="$RUN_DIR/take.flac"
 RESULT_JSON="$RUN_DIR/result.json"
 RUN_LOG="$RUN_DIR/run.log"
 rm -f "$TMP_FLAC" "$RUN_DIR/take.abc" "$RESULT_JSON"
 
-ARGS=(run)
-ARGS+=("$PROMPT")
-ARGS+=(-o "$TMP_FLAC" --json --duration "$DUR" --seed "$SEED" --abc)
+ARGS=(run "$PROMPT" -o "$TMP_FLAC" --json --seed "$SEED")
+if [ "$COVER_MODE" = 1 ]; then
+  ARGS+=(--cover "$COVER_AUDIO")
+elif [ -n "$SCORE_ABC" ]; then
+  ARGS+=(--score "$SCORE_ABC" --duration "$DUR")
+else
+  ARGS+=(--duration "$DUR" --abc)
+fi
 [ -n "$LYR_FILE" ] && ARGS+=(--lyrics-file "$LYR_FILE")
 
 WATCHDOG=$(( DUR * 2 + WATCHDOG_BASE ))
@@ -338,6 +428,10 @@ DETAIL="音频、谱子（.abc，带和弦）都在这次新建的文件夹里"
 [ -n "${XML_NOTE:-}" ] && DETAIL="${DETAIL}；给 Dorico 的 .xml 也在（音高原样，没有挪八度）"
 [ -n "${LYR_ON_SCORE:-}" ] && DETAIL="${DETAIL}；谱上带词"
 [ -n "$LYR_FILE" ] && DETAIL="${DETAIL}；照你给的词唱的"
+[ "$COVER_MODE" = 1 ] && DETAIL="${DETAIL}；翻唱（录音先听写成谱，再按新风格重唱）"
+if [ "$COVER_MODE" = 0 ] && [ -n "$SCORE_ABC" ]; then
+  DETAIL="${DETAIL}；照你给的谱唱的"
+fi
 
 write_progress 100 "done" "出好了：${DUR} 秒" \
   "\"$(json_escape "$OUT_AUDIO")\"" "$SCORE_JSON" "$DETAIL"

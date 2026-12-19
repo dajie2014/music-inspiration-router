@@ -42,7 +42,14 @@ struct GenerationRequest: Codable, Equatable {
     /// 于是「YuE2 出谱 → 进 Dorico 改 → 送回 YuE2 重唱」这条来回才闭合
     ///（2026-10-12 用户提的：导进来接着打磨）。
     /// ACE-Step 那条路不认这个字段，传进去它也不看。
+    /// ★ 2026-12-19：ACE Music 也认它了（以 `--score` 传给引擎）——「改好的谱 → 照谱重唱」。
     var abcPath: String = ""
+    /// 翻唱用的一段参考录音的**绝对路径**（2026-12-19 加，ACE Music 专用）。
+    ///
+    /// 非空 = 「翻唱」这一趟：ACE Music 先把这段录音听写成谱（本机 SheetSage2），
+    /// 再按风格描述重唱；时长跟着录音走，界面上的「时长」不再作数。
+    /// 其它引擎不认这个字段（`generate()` 里会顺手清掉）。
+    var coverAudio: String = ""
     /// 「契约版」的谱（2026-11-08）：一份**已经是 YuE2 原生写法**的 ABC 的绝对路径。
     ///
     /// 为什么跟 `abcPath` 分开：`abcPath` 那条路会过 `prepare_score.py`，而它只取人声那条
@@ -76,6 +83,7 @@ struct GenerationRequest: Codable, Equatable {
         case repaintEnd = "repaint_end"
         case coverStrength = "cover_strength"
         case abcPath = "abc_path"
+        case coverAudio = "cover_audio"
         case contractABC = "contract_abc"
         case planOnly = "plan_only"
         case loraPath = "lora_path"
@@ -110,6 +118,7 @@ extension GenerationRequest {
         engine = try c.decodeIfPresent(String.self, forKey: .engine) ?? "acestep"
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         abcPath = try c.decodeIfPresent(String.self, forKey: .abcPath) ?? ""
+        coverAudio = try c.decodeIfPresent(String.self, forKey: .coverAudio) ?? ""
         contractABC = try c.decodeIfPresent(String.self, forKey: .contractABC) ?? ""
         planOnly = try c.decodeIfPresent(Bool.self, forKey: .planOnly) ?? false
         loraPath = try c.decodeIfPresent(String.self, forKey: .loraPath) ?? ""

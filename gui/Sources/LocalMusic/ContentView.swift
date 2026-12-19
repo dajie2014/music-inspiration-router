@@ -273,6 +273,7 @@ final class AppViewModel: ObservableObject {
         }
 
         form.abcPath = file.path
+        form.coverAudio = ""
         if let style = request.style, !style.isEmpty { form.prompt = style }
         if let lyrics = request.lyrics, !lyrics.isEmpty { form.lyrics = lyrics }
         if let seed = request.seed { form.seed = seed }
@@ -942,6 +943,7 @@ final class AppViewModel: ObservableObject {
             return
         }
         form.abcPath = url.path
+        form.coverAudio = ""
         ss2Status = "改好的谱子已经接上，按「生成」就照它唱"
         ss2ShowsPanel = false
     }
@@ -983,6 +985,8 @@ final class AppViewModel: ObservableObject {
         }
         // 这是「出整首」，不是「只出谱子」那一条路。
         request.planOnly = false
+        // 翻唱只属于 ACE Music（2026-12-19）；别的引擎不认识这个字段，顺手清掉。
+        if engine != .aceMusic { request.coverAudio = "" }
         // 顺手把这一首的名字定下来：列表上显示的那行字，同一个；
         // 脚本拿它给音频命名，界面拿它给输出目录命名。都在这一刻定死，
         // 免得生成完再去算、算出两样的名字。
@@ -998,6 +1002,24 @@ final class AppViewModel: ObservableObject {
         selectedID = item.id
         runningID = item.id
         client.start(request: request)
+    }
+
+    /// 「翻唱」：给 ACE Music 选一段参考录音（2026-12-19）。
+    ///
+    /// 这条路 ACE Music 0.3.2 + 本机 SheetSage2 备齐后才通：它先听写成谱，再按新描述重唱。
+    /// 时长跟着录音走，所以选了录音就不再用「时长」格。
+    func pickCoverAudio() {
+        guard !isRunning else { return }
+        let panel = NSOpenPanel()
+        panel.title = "选一段参考录音"
+        panel.message = "ACE Music 会先把这段录音听写成谱（本机 SheetSage2），再按你的风格描述重唱。只在本机跑，不出网。"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType.audio]
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        form.coverAudio = file.path
+        form.abcPath = ""          // 翻唱这条优先；旧的「照这份谱」先让位
+        exportMessage = "翻唱准备好了：\(file.lastPathComponent) —— 按「生成」就翻唱"
     }
 
     /// 「先出谱子」：只要乐谱，先不唱。约 40 秒（出整首要约 4 分半）。
@@ -3242,25 +3264,65 @@ struct ContentView: View {
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if vm.engine == .aceMusic {
-                // ── ACE Music V1 Flash（2026-12-14 接）──
+                // ── ACE Music V1 Flash（2026-12-14 接；2026-12-19 加翻唱 / 照谱）──
                 // 它自己定 BPM、调号、拍号 —— 界面上那几格对它没用，所以这里只留时长。
                 // 谱子是它**先写好的**（ABC，带和弦），再照谱唱；不是 YuE2 那种单向转谱。
-                HStack(spacing: 16) {
-                    labeledInline("时长(秒)") {
-                        TextField("90", value: $vm.form.duration, format: .number)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13))
+                // ★ 2026-12-19：ACE Music 0.3.2 + 本机 SheetSage2 备齐后多两条路：
+                //   ① 翻唱：一段参考录音 → 它先听写成谱，再按新描述重唱；
+                //   ② 照谱重唱：导入改好的 MusicXML（或 abc）→ 按这份谱唱（--score）。
+                HStack(spacing: 10) {
+                    Text("翻唱")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.textSecondary)
+                    if vm.form.coverAudio.isEmpty {
+                        Button("选一段参考录音…") { vm.pickCoverAudio() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.accent)
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Palette.accent.opacity(0.12)))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.accent.opacity(0.45)))
+                    } else {
+                        Text(URL(fileURLWithPath: vm.form.coverAudio).lastPathComponent)
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(Palette.textPrimary)
-                            .frame(width: 60)
-                            .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background(box)
+                            .lineLimit(1)
+                        Button("换一段") { vm.pickCoverAudio() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.accent)
+                        Button("不翻唱了") { vm.form.coverAudio = "" }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.textSecondary)
                     }
                     Spacer(minLength: 0)
+                }
+                if !vm.form.coverAudio.isEmpty {
+                    Text("翻唱：先把这段录音听写成谱（本机 SheetSage2），再按上面的描述重唱 —— 时长跟着录音走。\n"
+                         + "歌词不填 = 用原录音的；填了 = 唱你写的词。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: 16) {
+                        labeledInline("时长(秒)") {
+                            TextField("90", value: $vm.form.duration, format: .number)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13))
+                                .foregroundStyle(Palette.textPrimary)
+                                .frame(width: 60)
+                                .padding(.horizontal, 8).padding(.vertical, 5)
+                                .background(box)
+                        }
+                        Spacer(minLength: 0)
+                    }
                 }
 
                 Text("会唱词，还给一份带和弦的谱子（.abc）——它是先写谱、再照谱唱。\n"
                      + "描述写英文最稳：实测中文描述会被它理解偏（「夜晚慢板大提琴」出成了日式爵士）。\n"
-                     + "90 秒的歌约 1 分半出；最长 10 分钟。BPM 和调号它自己定。")
+                     + "90 秒的歌约 1 分半出；最长 10 分钟。BPM 和调号它自己定。\n"
+                     + "改好的谱：用上方「导入 MusicXML」选它、按「按这份谱子重唱」，ACE Music 就照它唱。")
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

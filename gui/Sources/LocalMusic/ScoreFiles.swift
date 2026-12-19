@@ -1019,8 +1019,11 @@ extension AppViewModel {
     ///    · **没选中（空项目 / 刚按「新建一首」）→ 只把谱子备好、把词填进框、
     ///      把读到的信息摆到界面上，不开跑** —— 让他先看清读进了什么，再按「生成」。
     func resing(with file: URL) {
-        engine = .yue2
+        // ★ 2026-12-19：ACE Music 也认改好的谱了（--score）—— 照当前选的引擎走；
+        //   只有别的引擎（老记录等）才落回 YuE2。
+        if engine != .aceMusic { engine = .yue2 }
         form.abcPath = file.path
+        form.coverAudio = ""
         // 交给 8001 服务读一遍：手写和弦原样核对、修格式、出条件 JSON。
         // 它是**旁路**：服务没起来或者失败，生成照样能走（原来的路一条没少）。
         analyzeWithSheetSage2(file)
