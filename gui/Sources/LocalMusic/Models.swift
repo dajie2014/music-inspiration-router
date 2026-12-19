@@ -50,6 +50,11 @@ struct GenerationRequest: Codable, Equatable {
     /// 再按风格描述重唱；时长跟着录音走，界面上的「时长」不再作数。
     /// 其它引擎不认这个字段（`generate()` 里会顺手清掉）。
     var coverAudio: String = ""
+    /// ACE Music 的整谱移调 / 人声八度（2026-12-19 从工作台搬来）。
+    /// 整谱移调：-12…12 半音（调号、每个音、和弦名一起移）；人声八度：-2…2（伴奏不动）。
+    /// 只对 ACE Music 的「照谱生成」有意义（先出谱子 → 生成，或导入谱子后生成）。
+    var scoreSemitones: Int = 0
+    var scoreOctaves: Int = 0
     /// 「契约版」的谱（2026-11-08）：一份**已经是 YuE2 原生写法**的 ABC 的绝对路径。
     ///
     /// 为什么跟 `abcPath` 分开：`abcPath` 那条路会过 `prepare_score.py`，而它只取人声那条
@@ -84,6 +89,8 @@ struct GenerationRequest: Codable, Equatable {
         case coverStrength = "cover_strength"
         case abcPath = "abc_path"
         case coverAudio = "cover_audio"
+        case scoreSemitones = "score_semitones"
+        case scoreOctaves = "score_octaves"
         case contractABC = "contract_abc"
         case planOnly = "plan_only"
         case loraPath = "lora_path"
@@ -119,6 +126,8 @@ extension GenerationRequest {
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         abcPath = try c.decodeIfPresent(String.self, forKey: .abcPath) ?? ""
         coverAudio = try c.decodeIfPresent(String.self, forKey: .coverAudio) ?? ""
+        scoreSemitones = try c.decodeIfPresent(Int.self, forKey: .scoreSemitones) ?? 0
+        scoreOctaves = try c.decodeIfPresent(Int.self, forKey: .scoreOctaves) ?? 0
         contractABC = try c.decodeIfPresent(String.self, forKey: .contractABC) ?? ""
         planOnly = try c.decodeIfPresent(Bool.self, forKey: .planOnly) ?? false
         loraPath = try c.decodeIfPresent(String.self, forKey: .loraPath) ?? ""

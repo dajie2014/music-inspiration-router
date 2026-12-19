@@ -987,6 +987,14 @@ final class AppViewModel: ObservableObject {
         request.planOnly = false
         // 翻唱只属于 ACE Music（2026-12-19）；别的引擎不认识这个字段，顺手清掉。
         if engine != .aceMusic { request.coverAudio = "" }
+        // 移调 / 人声八度也只给 ACE Music 的照谱生成用（2026-12-19）。
+        if engine == .aceMusic {
+            request.scoreSemitones = max(-12, min(12, request.scoreSemitones))
+            request.scoreOctaves = max(-2, min(2, request.scoreOctaves))
+        } else {
+            request.scoreSemitones = 0
+            request.scoreOctaves = 0
+        }
         // 顺手把这一首的名字定下来：列表上显示的那行字，同一个；
         // 脚本拿它给音频命名，界面拿它给输出目录命名。都在这一刻定死，
         // 免得生成完再去算、算出两样的名字。
@@ -1030,11 +1038,12 @@ final class AppViewModel: ObservableObject {
     ///
     /// 它只对 YuE2 有意义（ACE-Step 不出谱子），所以按钮只在 YuE2 那台显示。
     func generateScoreOnly() {
-        guard !isRunning, engine == .yue2 else { return }
+        // ★ 2026-12-19：ACE Music 也能「先出谱子」（引擎 HTTP 的 music:false，只写谱不出声）。
+        guard !isRunning, engine == .yue2 || engine == .aceMusic else { return }
         var request = form
         request.mode = mode.apiValue
         request.engine = engine.apiValue
-        request.steps = yue2Tier.steps
+        request.steps = engine == .yue2 ? yue2Tier.steps : tier.steps
         // 同 generate()：界面留中文原文，送出去的是英文标记。
         let uiLyrics = form.lyrics
         request.lyrics = SectionTags.toEngine(Self.lyricsForEngine(request.lyrics))
@@ -1043,6 +1052,9 @@ final class AppViewModel: ObservableObject {
         //   所以把「照外面那份谱子来」清掉。新的谱子出好之后，
         //   回调里会把它顶到这个位置上（那时才轮到"照它唱"）。
         request.abcPath = ""
+        request.coverAudio = ""
+        request.scoreSemitones = 0
+        request.scoreOctaves = 0
         request.planOnly = true
         form = request
         form.lyrics = uiLyrics
@@ -1549,6 +1561,10 @@ struct ContentView: View {
     @State private var showsVoiceSwap = false
     /// 「录 MIDI」的小窗（2026-11-08）：接键盘弹一段器乐草稿，存成 .mid 交给器乐版。
     @State private var showsMIDIRecorder = false
+    /// 内嵌的 ACE Music 工作台（五线谱直接改音高 / 谱下歌词 / 移调 / Cover，2026-12-19 搬进 MIR）
+    @State private var showsACEBoard = false
+    /// ACE Music 官方提示词示例面板（2026-12-19 加）
+    @State private var showsAceExamples = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1580,6 +1596,14 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $vm.showsInstrumentPicker) { instrumentPickerPanel }
+        .sheet(isPresented: $showsACEBoard) { ACEBoardSheet() }
+        .sheet(isPresented: $showsAceExamples) {
+            AceExamplesSheet(currentCaption: vm.form.prompt, currentLyrics: vm.form.lyrics) { caption, lyrics in
+                vm.form.prompt = caption
+                let ly = lyrics.trimmingCharacters(in: .whitespacesAndNewlines)
+                vm.form.lyrics = ly.isEmpty ? "[Instrumental]" : lyrics
+            }
+        }
     }
 
     /// 自检开关（都只影响带环境变量启动的那一次，正常双击完全不受影响）：
@@ -2467,6 +2491,9 @@ struct ContentView: View {
                     vm.ss2ShowsPanel = true
                 }
             }
+            entryButton("ACE 工作台 · 改谱", icon: "music.note.list", busy: false) {
+                showsACEBoard = true
+            }
             entryButton("送到 MIR Studio", icon: "paintbrush.pointed", busy: false) {
                 vm.sendToScoreStudio()
             }
@@ -2859,6 +2886,19 @@ struct ContentView: View {
     ///
     /// 读不出细节时（导进来的是 `.abc`、或刚按「先出谱子」出的那一份），
     /// **第一行照样显示** —— 「这次照的是哪一份」必须永远看得见。
+    /// 小一号的加减按钮（移调 / 人声八度用，2026-12-19）。
+    private func smallStepButton(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Palette.accent)
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Palette.accent.opacity(0.12)))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.accent.opacity(0.45)))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var scoreCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -2885,7 +2925,7 @@ struct ContentView: View {
             }
             // ★ 2026-10-20 用户给这个玩法定名：**cover**。
             //   原话：「这样我们就完成了……高级玩家最喜欢玩的一个很低的游戏，叫做 cover。」
-            Text("按「新建一首」就清掉；按「生成」就照它唱 —— 这就是一次 cover。")
+            Text("按「新建一首」就清掉；按「按这份谱生成」就照它唱 —— 这就是一次 cover。")
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.textSecondary)
         }
@@ -3319,7 +3359,52 @@ struct ContentView: View {
                     }
                 }
 
+                // ★ 2026-12-19：官方提示词示例（ACE Music 自带 200 条）—— 挑一条，描述和歌词一起填进来
+                HStack(spacing: 8) {
+                    Text("提示词")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.textSecondary)
+                    smallStepButton("官方示例…") { showsAceExamples = true }
+                    Text("从 ACE Music 自带示例里挑一条，描述和歌词一起填进来")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.textSecondary)
+                    Spacer(minLength: 0)
+                }
+
+                // ★ 2026-12-19 从工作台搬来：照谱生成时可整谱移调 / 只动人声八度
+                HStack(spacing: 8) {
+                    Text("移调")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.textSecondary)
+                    smallStepButton("−") { vm.form.scoreSemitones = max(-12, vm.form.scoreSemitones - 1) }
+                    Text(vm.form.scoreSemitones > 0 ? "+\(vm.form.scoreSemitones)" : "\(vm.form.scoreSemitones)")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textPrimary)
+                        .frame(width: 30)
+                    smallStepButton("＋") { vm.form.scoreSemitones = min(12, vm.form.scoreSemitones + 1) }
+                    Text("人声八度")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.textSecondary)
+                        .padding(.leading, 10)
+                    smallStepButton("−") { vm.form.scoreOctaves = max(-2, vm.form.scoreOctaves - 1) }
+                    Text(vm.form.scoreOctaves > 0 ? "+\(vm.form.scoreOctaves)" : "\(vm.form.scoreOctaves)")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textPrimary)
+                        .frame(width: 30)
+                    smallStepButton("＋") { vm.form.scoreOctaves = min(2, vm.form.scoreOctaves + 1) }
+                    if vm.form.scoreSemitones != 0 || vm.form.scoreOctaves != 0 {
+                        smallStepButton("归零") { vm.form.scoreSemitones = 0; vm.form.scoreOctaves = 0 }
+                    }
+                    Spacer(minLength: 0)
+                }
+                Text("移调 / 人声八度只在「照谱生成」时生效（先按「先出谱子」出谱，或导入谱子之后再按「生成」）："
+                     + "移调整首移（调号、每个音、和弦名一起移），人声八度只动人声、伴奏不动。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 Text("会唱词，还给一份带和弦的谱子（.abc）——它是先写谱、再照谱唱。\n"
+                     + "先按「先出谱子」可以只看谱、改谱再唱（只写谱不出声）。\n"
                      + "描述写英文最稳：实测中文描述会被它理解偏（「夜晚慢板大提琴」出成了日式爵士）。\n"
                      + "90 秒的歌约 1 分半出；最长 10 分钟。BPM 和调号它自己定。\n"
                      + "改好的谱：用上方「导入 MusicXML」选它、按「按这份谱子重唱」，ACE Music 就照它唱。")
@@ -3529,7 +3614,9 @@ struct ContentView: View {
             Button {
                 vm.isRunning ? vm.stop() : vm.generate()
             } label: {
-                Text(vm.isRunning ? "停止" : "生成")
+                // ★ 2026-12-19（用户点名要的）：表单里已经带着一份谱子（导入的 / 先出谱子出的）
+                //   时，主按钮直接叫「按这份谱生成」—— 免得他以为还是按提示词重新写。
+                Text(vm.isRunning ? "停止" : (vm.form.abcPath.isEmpty ? "生成" : "按这份谱生成"))
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -3543,7 +3630,9 @@ struct ContentView: View {
             .keyboardShortcut(.return, modifiers: .command)
             // 用户 2026-10-12 特意交代过：「如果直接点出歌的话，就是谱子和歌都出来」
             // —— 这句就在这儿说清楚，免得他以为非得先出谱子才有谱子。
-            .help(vm.engine == .yue2
+            .help(!vm.form.abcPath.isEmpty
+                  ? "照你给的这份谱生成：旋律/和声以谱为准"
+                  : vm.engine == .yue2
                   ? "出整首歌：谱子和音频一起放在同一个文件夹里（快档约四分半）"
                   : vm.engine == .stableAudio
                   ? "出一段配乐，不唱词（30 秒约 4–6 秒）"
@@ -3559,7 +3648,7 @@ struct ContentView: View {
             // 谱子几十秒就有，可原先非得等它唱完才看得到。现在按这个先拿谱子
             //（拿去 Dorico 改也行），再按「生成」，就照这一份唱。
             // 生成期间它跟着禁用 —— 同一台引擎一次只跑一趟。
-            if vm.engine == .yue2 {
+            if vm.engine == .yue2 || vm.engine == .aceMusic {
                 Button {
                     vm.generateScoreOnly()
                 } label: {
@@ -3576,7 +3665,9 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .disabled(vm.isRunning)
                 .fixedSize()
-                .help("只要乐谱，先不唱（约 40 秒）。出完按「生成」就照这一份唱")
+                .help(vm.engine == .yue2
+                      ? "只要乐谱，先不唱（约 40 秒）。出完按「生成」就照这一份唱"
+                      : "只要乐谱，先不唱（几秒到半分钟）。出完按「生成」就照这一份唱")
             }
 
             // ★ **这里原先站着两个「MusicXML → ABC / ABC → MusicXML」按钮，2026-10-13 废掉了。**

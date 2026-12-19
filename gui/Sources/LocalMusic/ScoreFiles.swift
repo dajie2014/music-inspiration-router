@@ -1048,7 +1048,7 @@ extension AppViewModel {
         // 按不按「生成」是他的事，不在导入那一刻替他开跑。
         // （上面那些提示会被这一句盖掉没关系：详细信息在谱子那张卡上。）
         guard selectedItem != nil else {
-            exportMessage = "谱子读好了，就摆在上面 —— 按「生成」就照它唱"
+            exportMessage = "谱子读好了，就摆在上面 —— 按「按这份谱生成」就照它唱"
             return
         }
         generate()

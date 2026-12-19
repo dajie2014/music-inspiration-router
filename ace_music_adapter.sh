@@ -171,6 +171,10 @@ fi
 
 COVER_AUDIO="$(read_param cover_audio)"
 ABC_PATH="$(read_param abc_path)"
+PLAN_ONLY_RAW="$(read_param plan_only)"
+case "$PLAN_ONLY_RAW" in True|true|1) PLAN_ONLY=1 ;; *) PLAN_ONLY=0 ;; esac
+SEMI="$(read_param score_semitones)"; [ -n "$SEMI" ] || SEMI=0
+OCT="$(read_param score_octaves)"; [ -n "$OCT" ] || OCT=0
 COVER_MODE=0
 SCORE_ABC=""
 
@@ -279,33 +283,50 @@ fi
 
 # ------------------------------ 出歌 ------------------------------------------
 
-if [ "$COVER_MODE" = 1 ]; then
-  set_percent 5 "模型就绪，开始翻唱" "先把这段录音听写成谱（本机 SheetSage2），再照新风格重唱"
-elif [ -n "$SCORE_ABC" ]; then
-  set_percent 5 "模型就绪，照你给的谱写歌" "谱子当条件，旋律照它来"
-else
-  set_percent 5 "模型就绪，开始写歌" "它先写一份谱子，再照谱唱"
-fi
-
 TMP_FLAC="$RUN_DIR/take.flac"
 RESULT_JSON="$RUN_DIR/result.json"
 RUN_LOG="$RUN_DIR/run.log"
-rm -f "$TMP_FLAC" "$RUN_DIR/take.abc" "$RESULT_JSON"
+rm -f "$TMP_FLAC" "$RUN_DIR/take.abc" "$RUN_DIR/plan-score.abc" "$RESULT_JSON"
 
-ARGS=(run "$PROMPT" -o "$TMP_FLAC" --json --seed "$SEED")
-if [ "$COVER_MODE" = 1 ]; then
-  ARGS+=(--cover "$COVER_AUDIO")
-elif [ -n "$SCORE_ABC" ]; then
-  ARGS+=(--score "$SCORE_ABC" --duration "$DUR")
-else
-  ARGS+=(--duration "$DUR" --abc)
-fi
-[ -n "$LYR_FILE" ] && ARGS+=(--lyrics-file "$LYR_FILE")
-
+ACE_HOST="${ACEMUSIC_HOST:-http://127.0.0.1:23765}"
+ACE_SESSION="$PROJECT_ROOT/scripts/ace_engine_session.py"
 WATCHDOG=$(( DUR * 2 + WATCHDOG_BASE ))
 
-"$ACEMUSIC" "${ARGS[@]}" > "$RESULT_JSON" 2> "$RUN_LOG" &
-RUN_PID=$!
+if [ "$PLAN_ONLY" = "1" ]; then
+  # ★ 2026-12-19：「先出谱子（不唱歌）」—— 引擎 HTTP 的 music:false，只写谱不出音频。
+  set_percent 5 "模型就绪，正在写谱（只出谱，不唱歌）" "几秒到半分钟；出完直接摆进乐谱"
+  "$PY" "$ACE_SESSION" --host "$ACE_HOST" --params "$PARAMS" --mode score-only \
+    --run-dir "$RUN_DIR" --result "$RESULT_JSON" >/dev/null 2> "$RUN_LOG" &
+  RUN_PID=$!
+elif [ -n "$SCORE_ABC" ] && { [ "$SEMI" != "0" ] || [ "$OCT" != "0" ]; }; then
+  # ★ 2026-12-19：照谱 + 移调/人声八度 —— CLI 没有这两个开关，走引擎 HTTP 的
+  #   score_semitones / score_octaves（整谱移调含调号与和弦名；人声八度只动人声）。
+  set_percent 5 "模型就绪，照你给的谱移调歌唱" "整谱移调 ${SEMI} 半音、人声 ${OCT} 八度；写完就能听"
+  "$PY" "$ACE_SESSION" --host "$ACE_HOST" --params "$PARAMS" --mode score-follow \
+    --run-dir "$RUN_DIR" --result "$RESULT_JSON" --score-file "$SCORE_ABC" >/dev/null 2> "$RUN_LOG" &
+  RUN_PID=$!
+else
+  if [ "$COVER_MODE" = 1 ]; then
+    set_percent 5 "模型就绪，开始翻唱" "先把这段录音听写成谱（本机 SheetSage2），再照新风格重唱"
+  elif [ -n "$SCORE_ABC" ]; then
+    set_percent 5 "模型就绪，照你给的谱写歌" "谱子当条件，旋律照它来"
+  else
+    set_percent 5 "模型就绪，开始写歌" "它先写一份谱子，再照谱唱"
+  fi
+
+  ARGS=(run "$PROMPT" -o "$TMP_FLAC" --json --seed "$SEED")
+  if [ "$COVER_MODE" = 1 ]; then
+    ARGS+=(--cover "$COVER_AUDIO")
+  elif [ -n "$SCORE_ABC" ]; then
+    ARGS+=(--score "$SCORE_ABC" --duration "$DUR")
+  else
+    ARGS+=(--duration "$DUR" --abc)
+  fi
+  [ -n "$LYR_FILE" ] && ARGS+=(--lyrics-file "$LYR_FILE")
+
+  "$ACEMUSIC" "${ARGS[@]}" > "$RESULT_JSON" 2> "$RUN_LOG" &
+  RUN_PID=$!
+fi
 
 # 到点就杀 —— 防卡死，不是性能估计。
 # 用一个普通的计时循环，不另起后台杀手：后者被 kill 时 bash 会往 stderr
@@ -343,6 +364,49 @@ if [ "$RC" -ne 0 ]; then
   write_progress "$LAST_PERCENT" "failed" "$MSG" "null" "null" \
     "日志在 output 那一格的 .acm/ 里（run.log）"
   exit "$RC"
+fi
+
+# ------------------------------ 只出谱收尾（2026-12-19） -----------------------
+
+if [ "$PLAN_ONLY" = "1" ]; then
+  SCORE="$RUN_DIR/plan-score.abc"
+  if [ ! -f "$SCORE" ]; then
+    write_progress "$LAST_PERCENT" "failed" "跑完了，但没找到谱子文件" "null" "null" \
+      "日志在 output 那一格的 .acm/ 里（run.log）"
+    exit 5
+  fi
+  safe_stem() {
+    local s="$1"
+    s="${s//\//_}"; s="${s//:/_}"; s="${s//$'\n'/ }"
+    printf '%s' "$s"
+  }
+  STEM="$(safe_stem "$TITLE")"
+  [ -n "$STEM" ] || STEM="$(date +%Y%m%d-%H%M%S)"
+  OUT_ABC="$OUT_DIR/$STEM.abc"
+  cp -f "$SCORE" "$OUT_ABC" || { write_progress "$LAST_PERCENT" "failed" "谱子拷不过来"; exit 5; }
+  ATTACH_LYRICS="$PROJECT_ROOT/scripts/attach_lyrics.py"
+  if [ -n "$LYR_FILE" ] && [ -f "$ATTACH_LYRICS" ]; then
+    "$PY" "$ATTACH_LYRICS" --abc-only "$OUT_ABC" "$PARAMS" >/dev/null 2>&1 || true
+  fi
+  ABC2XML="$PROJECT_ROOT/../yue2-local/tools/abc2xml/abc2xml_271/abc2xml.py"
+  if [ -f "$ABC2XML" ]; then
+    TMPX="$RUN_DIR/planxml"; mkdir -p "$TMPX"
+    cp -f "$OUT_ABC" "$TMPX/$STEM.abc"
+    if "$PY" "$ABC2XML" -o "$TMPX" "$TMPX/$STEM.abc" >/dev/null 2>&1 && [ -f "$TMPX/$STEM.xml" ]; then
+      cp -f "$TMPX/$STEM.xml" "$OUT_DIR/$STEM.xml"
+      VOICE_OCT="$PROJECT_ROOT/../yue2-local/tools/voice_octave.py"
+      if [ -f "$VOICE_OCT" ]; then
+        "$PY" "$VOICE_OCT" "$OUT_DIR/$STEM.xml" -1 --part vocal >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+  write_progress 100 "done" "谱子出好了，还没唱。按「生成」就照这一份唱" \
+    "null" "\"$(json_escape "$OUT_ABC")\"" "这份谱子就在这次新建的文件夹里；改好之后按「生成」= 照谱重唱"
+  echo "[ace_music_adapter] 谱子：$OUT_ABC"
+  if [ "${ACE_MUSIC_OPEN_FOLDER:-1}" = "1" ]; then
+    /usr/bin/open "$OUT_DIR" >/dev/null 2>&1 || true
+  fi
+  exit 0
 fi
 
 # ------------------------------ 收尾 ------------------------------------------
