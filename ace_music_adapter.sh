@@ -34,7 +34,8 @@
 # 参数 JSON（与另外几条共用）：
 #   { "prompt": "风格描述", "lyrics": "歌词或 [Instrumental]", "duration": 90,
 #     "seed": 42, "title": "这一首叫什么", "language": "zh" }
-#   bpm / keyscale / timesignature 它不认 —— 曲子自己定调，传了也不看。
+#   ★ 2026-12-20：bpm / keyscale / timesignature / language / plan_caption 认了 ——
+#     要“预览 plan 再改”才有值；有值就走 ace_engine_session.py 的 generate 模式。
 # ==============================================================================
 
 set -uo pipefail
@@ -173,8 +174,24 @@ COVER_AUDIO="$(read_param cover_audio)"
 ABC_PATH="$(read_param abc_path)"
 PLAN_ONLY_RAW="$(read_param plan_only)"
 case "$PLAN_ONLY_RAW" in True|true|1) PLAN_ONLY=1 ;; *) PLAN_ONLY=0 ;; esac
+# ★ 2026-12-20：时长自动（用户勾了「自动 —— 让模型按提示词和 plan 定」）→
+#   python 那边不发 duration；等 metadata 回来它打印 Duration，这边拿它算进度。
+DUR_AUTO_RAW="$(read_param duration_auto)"
+case "$DUR_AUTO_RAW" in True|true|1) DUR_AUTO=1 ;; *) DUR_AUTO=0 ;; esac
 SEMI="$(read_param score_semitones)"; [ -n "$SEMI" ] || SEMI=0
 OCT="$(read_param score_octaves)"; [ -n "$OCT" ] || OCT=0
+# ★ 2026-12-20：ACE Music Flash 的 plan（预览后可以改的 BPM / 调 / 拍号 / 语言 / 描述）。
+#   改了才有值 —— 空着 / 没预览过 = 一个字不带，照旧由模型自己定。
+PLAN_CAPTION="$(read_param plan_caption)"
+BPM_RAW="$(read_param bpm)"
+KEYSCALE="$(read_param keyscale)"
+TIMESIG="$(read_param timesignature)"
+LANGUAGE="$(read_param language)"
+HAS_PLAN=0
+if [ -n "$PLAN_CAPTION" ] || [ -n "$BPM_RAW" ] || [ -n "$KEYSCALE" ] || [ -n "$TIMESIG" ] \
+   || { [ -n "$LANGUAGE" ] && [ "$LANGUAGE" != "unknown" ]; }; then
+  HAS_PLAN=1
+fi
 COVER_MODE=0
 SCORE_ABC=""
 
@@ -290,7 +307,12 @@ rm -f "$TMP_FLAC" "$RUN_DIR/take.abc" "$RUN_DIR/plan-score.abc" "$RESULT_JSON"
 
 ACE_HOST="${ACEMUSIC_HOST:-http://127.0.0.1:23765}"
 ACE_SESSION="$PROJECT_ROOT/scripts/ace_engine_session.py"
-WATCHDOG=$(( DUR * 2 + WATCHDOG_BASE ))
+if [ "$DUR_AUTO" = "1" ]; then
+  # 模型最多可以定到 600 秒 —— 看门狗按最长的来（不能拿输入框里旧的数）
+  WATCHDOG=$(( 600 * 2 + WATCHDOG_BASE ))
+else
+  WATCHDOG=$(( DUR * 2 + WATCHDOG_BASE ))
+fi
 
 if [ "$PLAN_ONLY" = "1" ]; then
   # ★ 2026-12-19：「先出谱子（不唱歌）」—— 引擎 HTTP 的 music:false，只写谱不出音频。
@@ -298,33 +320,28 @@ if [ "$PLAN_ONLY" = "1" ]; then
   "$PY" "$ACE_SESSION" --host "$ACE_HOST" --params "$PARAMS" --mode score-only \
     --run-dir "$RUN_DIR" --result "$RESULT_JSON" >/dev/null 2> "$RUN_LOG" &
   RUN_PID=$!
-elif [ -n "$SCORE_ABC" ] && { [ "$SEMI" != "0" ] || [ "$OCT" != "0" ]; }; then
-  # ★ 2026-12-19：照谱 + 移调/人声八度 —— CLI 没有这两个开关，走引擎 HTTP 的
-  #   score_semitones / score_octaves（整谱移调含调号与和弦名；人声八度只动人声）。
-  set_percent 5 "模型就绪，照你给的谱移调歌唱" "整谱移调 ${SEMI} 半音、人声 ${OCT} 八度；写完就能听"
-  "$PY" "$ACE_SESSION" --host "$ACE_HOST" --params "$PARAMS" --mode score-follow \
-    --run-dir "$RUN_DIR" --result "$RESULT_JSON" --score-file "$SCORE_ABC" >/dev/null 2> "$RUN_LOG" &
+elif [ "$COVER_MODE" = "1" ]; then
+  # 翻唱照旧走 CLI 的 --cover（SheetSage2 听写）—— 这条路没有流式会话号。
+  set_percent 5 "模型就绪，开始翻唱" "先把这段录音听写成谱（本机 SheetSage2），再照新风格重唱"
+  ARGS=(run "$PROMPT" -o "$TMP_FLAC" --json --seed "$SEED" --cover "$COVER_AUDIO")
+  [ -n "$LYR_FILE" ] && ARGS+=(--lyrics-file "$LYR_FILE")
+  "$ACEMUSIC" "${ARGS[@]}" > "$RESULT_JSON" 2> "$RUN_LOG" &
   RUN_PID=$!
 else
-  if [ "$COVER_MODE" = 1 ]; then
-    set_percent 5 "模型就绪，开始翻唱" "先把这段录音听写成谱（本机 SheetSage2），再照新风格重唱"
-  elif [ -n "$SCORE_ABC" ]; then
-    set_percent 5 "模型就绪，照你给的谱写歌" "谱子当条件，旋律照它来"
+  # ★ 2026-12-20：其余 ACE Music 生成都走引擎 HTTP（以前是 acemusic run）——
+  #   这样拿到会话号（写进 .acm/session.json），MIR 才能边生成边听。
+  #   plan 字段、照谱、移调都在这一条里。
+  if [ -n "$SCORE_ABC" ]; then
+    set_percent 5 "模型就绪，照你给的谱写歌" "谱子当条件，旋律照它来；边写边能听"
+  elif [ "$HAS_PLAN" = "1" ]; then
+    set_percent 5 "模型就绪，按你改过的 plan 写歌" "速度、调、拍号、语言、描述都照 plan 来；边写边能听"
   else
-    set_percent 5 "模型就绪，开始写歌" "它先写一份谱子，再照谱唱"
+    set_percent 5 "模型就绪，开始写歌" "边写边能听：有第一段就能按播放键"
   fi
-
-  ARGS=(run "$PROMPT" -o "$TMP_FLAC" --json --seed "$SEED")
-  if [ "$COVER_MODE" = 1 ]; then
-    ARGS+=(--cover "$COVER_AUDIO")
-  elif [ -n "$SCORE_ABC" ]; then
-    ARGS+=(--score "$SCORE_ABC" --duration "$DUR")
-  else
-    ARGS+=(--duration "$DUR" --abc)
-  fi
-  [ -n "$LYR_FILE" ] && ARGS+=(--lyrics-file "$LYR_FILE")
-
-  "$ACEMUSIC" "${ARGS[@]}" > "$RESULT_JSON" 2> "$RUN_LOG" &
+  SESSION_ARGS=(--host "$ACE_HOST" --params "$PARAMS" --mode generate \
+    --run-dir "$RUN_DIR" --result "$RESULT_JSON")
+  [ -n "$SCORE_ABC" ] && SESSION_ARGS+=(--score-file "$SCORE_ABC")
+  "$PY" "$ACE_SESSION" "${SESSION_ARGS[@]}" >/dev/null 2> "$RUN_LOG" &
   RUN_PID=$!
 fi
 
@@ -340,6 +357,11 @@ while kill -0 "$RUN_PID" 2>/dev/null; do
     kill -TERM "$RUN_PID" 2>/dev/null
     TIMEOUT=1
     break
+  fi
+  if [ "$DUR_AUTO" = "1" ]; then
+    DUR_PLAN="$(grep -o 'Duration: [0-9.]* s' "$RUN_LOG" 2>/dev/null \
+      | tail -1 | sed -E 's/Duration: ([0-9.]+) s/\1/' | cut -d. -f1)"
+    if [ -n "$DUR_PLAN" ] && [ "$DUR_PLAN" -ge 1 ] 2>/dev/null; then DUR="$DUR_PLAN"; fi
   fi
   SECS="$(grep -o 'Audio: [0-9.]* s' "$RUN_LOG" 2>/dev/null \
           | tail -1 | sed -E 's/Audio: ([0-9.]+) s/\1/' | cut -d. -f1)"

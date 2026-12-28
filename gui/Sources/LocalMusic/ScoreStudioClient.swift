@@ -132,7 +132,7 @@ final class ScoreStudioClient {
                 completion(.failure(NSError(
                     domain: "studio", code: 2,
                     userInfo: [NSLocalizedDescriptionKey:
-                                "MIR Studio 没起来（日志在 /tmp/mi-studio.log）"])))
+                                i18n("MIR Studio 没起来（日志在 /tmp/mi-studio.log）")])))
             }
         }
     }
@@ -156,7 +156,7 @@ final class ScoreStudioClient {
     func probeWriteRoot() -> String {
         writeOutputRoot()
         let target = studioDir.appendingPathComponent(".output-root")
-        let text = (try? String(contentsOf: target, encoding: .utf8)) ?? "(没写进去)"
+        let text = (try? String(contentsOf: target, encoding: .utf8)) ?? i18n("(没写进去)")
         return "target=\(target.path) content=\(text.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
@@ -193,7 +193,7 @@ final class ScoreStudioClient {
                       let id = obj["id"] as? String,
                       let page = URL(string: "http://127.0.0.1:\(self.port)/?session=\(id)") else {
                     completion(.failure(NSError(domain: "studio", code: 1,
-                                                userInfo: [NSLocalizedDescriptionKey: "MIR Studio 没有回话"])))
+                                                userInfo: [NSLocalizedDescriptionKey: i18n("MIR Studio 没有回话")])))
                     return
                 }
                 Self.openInChrome(page)

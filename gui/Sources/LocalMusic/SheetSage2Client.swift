@@ -53,11 +53,11 @@ enum SheetSage2Client {
         var errorDescription: String? {
             switch self {
             case .offline:
-                return "谱面服务还没起来，这一趟只用原来的路。"
+                return i18n("谱面服务还没起来，这一趟只用原来的路。")
             case .rejected(let human):
                 return human
             case .badPayload:
-                return "谱面服务回了一句看不懂的话。"
+                return i18n("谱面服务回了一句看不懂的话。")
             }
         }
     }
@@ -92,7 +92,7 @@ enum SheetSage2Client {
                let human = error["human"] as? String {
                 throw Failure.rejected(human)
             }
-            throw Failure.rejected("谱面服务这一步没成（\(http.statusCode)）。")
+            throw Failure.rejected(i18n("谱面服务这一步没成（%@）。", String(describing: (http.statusCode))))
         }
 
         return try parse(object, fallbackFlow: flow)
@@ -116,7 +116,7 @@ enum SheetSage2Client {
                let human = error["human"] as? String {
                 throw Failure.rejected(human)
             }
-            throw Failure.rejected("音频转谱这一步没成（\(http.statusCode)）。")
+            throw Failure.rejected(i18n("音频转谱这一步没成（%@）。", String(describing: (http.statusCode))))
         }
         return try parse(object, fallbackFlow: "C")
     }
@@ -164,16 +164,16 @@ enum SheetSage2Client {
         var parts: [String] = []
         if audit.xmlChords > 0 {
             if audit.inOrderMatches == audit.xmlChords, !audit.chordsRewritten {
-                parts.append("手写和弦 \(audit.xmlChords) 个，逐条核对全部原样保留")
+                parts.append(i18n("手写和弦 %@ 个，逐条核对全部原样保留", String(describing: (audit.xmlChords))))
             } else {
-                parts.append("手写和弦 \(audit.xmlChords) 个，核对上 \(audit.inOrderMatches) 个")
+                parts.append(i18n("手写和弦 %@ 个，核对上 %@ 个", String(describing: (audit.xmlChords)), String(describing: (audit.inOrderMatches))))
             }
         }
         if !result.interludeBars.isEmpty {
-            parts.append("间奏 \(result.interludeBars.count) 小节：人声停、伴奏继续")
+            parts.append(i18n("间奏 %@ 小节：人声停、伴奏继续", String(describing: (result.interludeBars.count))))
         }
         if result.barCount > 0 {
-            parts.append("共 \(result.barCount) 小节")
+            parts.append(i18n("共 %@ 小节", String(describing: (result.barCount))))
         }
         return parts.joined(separator: "；")
     }

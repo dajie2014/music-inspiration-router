@@ -22,7 +22,7 @@ MIR Remote — 手机上遥控本机 MIR 引擎出一首歌。
     GET  /s/<id>/files/<n>         分享页里的下载
 
 用法：
-    python3 mir-remote/server.py            # 0.0.0.0:7871
+    python3 mir-remote/server.py            # 0.0.0.0:7875
     MIR_PORT=7872 python3 mir-remote/server.py
 
 环境变量：MIR_PORT / MIR_HOST / MIR_SONGS_DIR（默认外盘）
@@ -66,7 +66,7 @@ def _env_path(key, default):
 
 
 SONGS_DIR = _env_path("MIR_SONGS_DIR", "/Volumes/REBIRTH/MI/Songs")
-PORT = int(os.environ.get("MIR_PORT") or 7871)
+PORT = int(os.environ.get("MIR_PORT") or 7875)
 HOST = os.environ.get("MIR_HOST") or "0.0.0.0"
 
 PROTOCOL_VERSION = 1
@@ -262,7 +262,7 @@ def engine_available(e):
 # ───────────────────────── 乐谱工作台（NotaGen）代理 ─────────────────────────
 #
 # 曲谱工作台是一个独立的本机服务（127.0.0.1:7874，FastAPI）。它只绑本机，
-# 手机够不着 —— 所以由这里代转，手机只跟 7871 说话。
+# 手机够不着 —— 所以由这里代转，手机只跟 7875 说话。
 #
 # 它的接口（2026-11-19 核对）：
 #   GET  /api/options              → {combos: [[时期, 作曲家, 编制], ...]}
@@ -293,6 +293,55 @@ def notagen_ready():
         return True
     except Exception:
         return False
+
+
+
+# ── ACE Music plan 预览（2026-12-21 手机遥控器加）──────────────────────────
+# 和电脑上 ACE Music 工作台的「预览 plan」同一个办法：/api/sessions {abc:false,music:false}
+# 只让模型想方案（BPM/调/拍号/语言/描述），不出声也不写谱。
+ACE_MUSIC_URL = os.environ.get("MIR_ACE_MUSIC_URL") or "http://127.0.0.1:23765"
+
+
+def ace_music_call(path, body=None, timeout=60):
+    url = ACE_MUSIC_URL + path
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+    return json.loads(raw.decode("utf-8")) if raw else {}
+
+
+def ace_music_plan_preview(caption, lyrics, duration):
+    body = {"caption": caption, "abc": False, "music": False}
+    if lyrics and lyrics != "[Instrumental]":
+        body["lyrics"] = lyrics
+    if duration:
+        body["duration"] = float(duration)
+    s = ace_music_call("/api/sessions", body, 60)
+    sid = s.get("id")
+    if not sid:
+        raise RuntimeError("引擎没给会话号")
+    seed = (s.get("options") or {}).get("seed")
+    seen = 0
+    meta = None
+    status = s.get("status") or "running"
+    deadline = time.time() + 300
+    while time.time() < deadline:
+        ev = ace_music_call("/api/sessions/%s/events?since=%d" % (sid, seen), None, 60)
+        for e in ev.get("events") or []:
+            try:
+                seen = max(seen, int(e.get("seq") or 0))
+            except Exception:
+                pass
+            if e.get("event") == "metadata" and e.get("metadata"):
+                meta = e["metadata"]
+        status = ev.get("status") or status
+        if status in ("complete", "stopped", "failed"):
+            break
+        time.sleep(0.6)
+    if not meta:
+        raise RuntimeError("没拿到方案（状态：%s）" % status)
+    return {"id": sid, "seed": seed, "plan": meta}
 
 
 def score_title(task):
@@ -678,6 +727,13 @@ class Runner(threading.Thread):
             "engine": "acestep" if e["id"] == "acestep" else e["id"],
             "plan_only": False,
         }
+        if e["id"] == "acemusic":
+            for k in ("bpm", "keyscale", "timesignature", "language", "plan_caption"):
+                v = job.get(k)
+                if v not in (None, ""):
+                    params[k] = v
+            if job.get("plan_caption_prompt") is True:
+                params["plan_caption_prompt"] = True
         write_json(params_path, params)
 
         script = os.path.join(PROJECT, e["script"])
@@ -1021,42 +1077,29 @@ APP_PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>装到手机上 · MIR Remote</title>
 <style>
-  :root{{color-scheme:dark}}
-  *{{box-sizing:border-box}}
-  body{{margin:0;padding:22px 18px 40px;background:#0f1115;color:#e8eaef;
-       font:17px/1.7 -apple-system,"PingFang SC",sans-serif;max-width:520px;margin:0 auto}}
-  h1{{font-size:26px;margin:6px 0 6px}}
-  .sub{{color:#8b93a5;font-size:15px;margin:0 0 20px}}
-  .card{{background:#171a21;border:1px solid #242833;border-radius:18px;padding:18px;margin:16px 0}}
-  a.btn{{display:block;text-align:center;text-decoration:none;background:#4ade80;color:#08130b;
-        font-weight:700;font-size:20px;padding:18px;border-radius:16px;margin:6px 0}}
-  .qr{{display:block;width:100%;max-width:320px;margin:10px auto;border-radius:12px;background:#fff;padding:10px}}
-  .note{{color:#8b93a5;font-size:14px;margin-top:10px;line-height:1.65}}
-  b{{color:#e8eaef}}
-  code{{color:#4ade80;font-size:13px}}
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;padding:22px 18px 40px;background:#0f1115;color:#e8eaef;
+       font:17px/1.7 -apple-system,"PingFang SC",sans-serif;max-width:520px;margin:0 auto}
+  h1{font-size:26px;margin:6px 0 6px}
+  .sub{color:#8b93a5;font-size:15px;margin:0 0 20px}
+  .card{background:#171a21;border:1px solid #242833;border-radius:18px;padding:18px;margin:16px 0}
+  a.btn{display:block;text-align:center;text-decoration:none;background:#4ade80;color:#08130b;
+        font-weight:700;font-size:20px;padding:18px;border-radius:16px;margin:6px 0}
+  .note{color:#8b93a5;font-size:14px;margin-top:10px;line-height:1.65}
+  b{color:#e8eaef}
 </style></head>
 <body>
   <h1>装到手机上</h1>
   <p class="sub">MIR Remote · 手机上的遥控镜子</p>
-
   <div class="card">
     <a class="btn" href="/app/mir-remote.apk">下载 MIR Remote</a>
     <div class="note">装的时候如果提示「未知来源」，选允许就行（自己做的，没上应用商店）。</div>
   </div>
-
-  <div class="card">
-    <div class="note" style="margin-top:0">用微信扫这个码，也能回到这一页：</div>
-    <img class="qr" src="/app/qr.png" alt="下载二维码">
-    <div class="note">如果在微信里点下载没反应：点右上角「…」→「在浏览器打开」，再点一次。</div>
-  </div>
-
-  <div class="card">
-    <div class="note" style="margin-top:0">
-      装好以后打开它，填一次 <b>6 位配对码</b>（就在电脑上 MIR Remote 的窗口里）。
-      之后它会自己记住。<br><br>
-      电脑得开着；在外面用的话，手机和电脑都要开着 Tailscale。
-    </div>
-  </div>
+  <div class="card"><div class="note" style="margin-top:0">
+    装好以后打开它，填一次 <b>6 位配对码</b>（就在电脑上 MIR Remote 的窗口里）。<br><br>
+    电脑得开着；在外面用的话，手机和电脑都要开着 Tailscale。
+  </div></div>
 </body></html>
 """
 
@@ -1304,6 +1347,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/v1/pair":
                 return self._pair()
+            if path == "/v1/plan-preview":
+                if not self._authed():
+                    return self._error(401, "先配对")
+                return self._plan_preview()
             if path == "/v1/jobs":
                 if not self._authed():
                     return self._error(401, "先配对")
@@ -1424,6 +1471,7 @@ class Handler(BaseHTTPRequestHandler):
                     "style": {"type": e["style"], "presets": e.get("presets") or []},
                     "steps": {"options": e["steps"]} if e.get("steps") else None,
                     "duration": e.get("duration"),
+                    "plan_preview": e["id"] == "acemusic",
                 },
             })
         return {
@@ -1459,6 +1507,46 @@ class Handler(BaseHTTPRequestHandler):
         hits.append(now)
         Handler._ip_hits[ip] = hits
         return True
+
+    def _plan_preview(self):
+        b = self._body()
+        eid = str(b.get("engine") or "acemusic")
+        if eid != "acemusic":
+            return self._error(400, "现在只有 ACE Music 能预览 plan")
+        e = ENGINE_BY_ID.get(eid)
+        ok, missing = engine_available(e)
+        if not ok:
+            return self._error(409, "这台引擎还没准备好")
+        style = str(b.get("style") or "").strip()[:1000]
+        lyrics = str(b.get("lyrics") or "").strip()[:6000]
+        if not style:
+            return self._error(400, "先写一句风格描述")
+        try:
+            duration = float(b.get("duration"))
+        except Exception:
+            duration = float((e.get("duration") or {}).get("default") or 60)
+        if e.get("duration"):
+            duration = max(e["duration"]["min"], min(e["duration"]["max"], duration))
+        if any(j.get("state") in ("queued", "running", "waiting") for j in self.store.jobs.values()):
+            return self._error(409, "正在出一首，等它完了再预览 plan")
+        try:
+            d = ace_music_call("/api/sessions", None, 5)
+            items = d.get("sessions") if isinstance(d, dict) else d
+            if any(str(x.get("status") or "") in ("created", "queued", "running", "pausing") for x in (items or [])):
+                return self._error(409, "ACE Music 正在写，等它完了再预览 plan")
+        except Exception:
+            pass
+        try:
+            out = ace_music_plan_preview(style, lyrics, duration)
+        except urllib.error.HTTPError as ex:
+            try:
+                detail = ex.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                detail = str(ex)
+            return self._error(502, "ACE Music 没给方案：" + detail)
+        except Exception as ex:
+            return self._error(502, "没拿到 plan：" + str(ex))
+        return self._json(out)
 
     def _create_job(self):
         body = self._body()
@@ -1514,6 +1602,13 @@ class Handler(BaseHTTPRequestHandler):
                 title = style[:12]
         title = safe_stem(title)
 
+        seed = None
+        try:
+            seed = int(body.get("seed"))
+        except Exception:
+            seed = None
+        if seed is None or seed < 0:
+            seed = secrets.randbelow(2 ** 31 - 1)
         jid = secrets.token_hex(4)
         job = {
             "id": jid,
@@ -1523,13 +1618,20 @@ class Handler(BaseHTTPRequestHandler):
             "style": style,
             "steps": steps,
             "duration": duration,
-            "seed": secrets.randbelow(2 ** 31 - 1),
+            "seed": seed,
             "state": "queued",
             "percent": 0,
             "message": "排上了，马上开始",
             "created": now_ts(),
             "created_text": fmt_time(now_ts()),
         }
+        if e["id"] == "acemusic":
+            for k in ("bpm", "keyscale", "timesignature", "language", "plan_caption"):
+                v = body.get(k)
+                if v not in (None, ""):
+                    job[k] = v
+            if body.get("plan_caption_prompt") is True:
+                job["plan_caption_prompt"] = True
         self.store.save_job(job)
         try:
             self.runner.enqueue(job)

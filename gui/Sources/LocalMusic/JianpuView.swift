@@ -106,13 +106,13 @@ final class JianpuXMLParser: NSObject, XMLParserDelegate {
         let parser = JianpuXMLParser()
         guard let xml = XMLParser(contentsOf: url) else {
             throw NSError(domain: "Jianpu", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "这个文件打不开，不像是 MusicXML。"])
+                          userInfo: [NSLocalizedDescriptionKey: i18n("这个文件打不开，不像是 MusicXML。")])
         }
         xml.delegate = parser
         xml.shouldProcessNamespaces = false
         guard xml.parse() else {
             throw NSError(domain: "Jianpu", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: "MusicXML 读到一半停了：\(xml.parserError?.localizedDescription ?? "格式不对")"])
+                          userInfo: [NSLocalizedDescriptionKey: i18n("MusicXML 读到一半停了：%@", String(describing: (xml.parserError?.localizedDescription ?? "格式不对")))])
         }
         return parser.finish()
     }
@@ -528,11 +528,11 @@ struct JianpuPageView: View {
         var y: CGFloat = 0
 
         if page.showHeader {
-            drawText(ctx, score.title.isEmpty ? "简谱" : score.title,
+            drawText(ctx, score.title.isEmpty ? i18n("简谱") : score.title,
                      at: CGPoint(x: JianpuLayout.pageW / 2, y: 30), size: 21, weight: .bold)
             var sub: [String] = []
-            if !score.lyricist.isEmpty { sub.append("词 \(score.lyricist)") }
-            if !score.composer.isEmpty { sub.append("曲 \(score.composer)") }
+            if !score.lyricist.isEmpty { sub.append(i18n("词 %@", String(describing: (score.lyricist)))) }
+            if !score.composer.isEmpty { sub.append(i18n("曲 %@", String(describing: (score.composer)))) }
             if !sub.isEmpty {
                 drawText(ctx, sub.joined(separator: "　"),
                          at: CGPoint(x: JianpuLayout.pageW / 2, y: 50), size: 9, color: .gray)
@@ -773,7 +773,7 @@ struct JianpuView: View {
 
     @State private var score: JianpuScore?
     @State private var fileName = ""
-    @State private var message = "选一份 Dorico 导出的 MusicXML，就出简谱。"
+    @State private var message = i18n("选一份 Dorico 导出的 MusicXML，就出简谱。")
     @State private var perLine = 3
     @State private var errorText = ""
     @State private var exporting = false
@@ -819,14 +819,14 @@ struct JianpuView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
-                    Text("返回")
+                    Text(i18n("返回"))
                 }
                 .font(.system(size: 13))
             }
             .buttonStyle(.plain)
             .foregroundStyle(Palette.textSecondary)
 
-            Text("MusicXML → 简谱")
+            Text(i18n("MusicXML → 简谱"))
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Palette.textPrimary)
 
@@ -840,14 +840,14 @@ struct JianpuView: View {
             }
 
             Picker("", selection: $perLine) {
-                Text("每行 2 小节").tag(2)
-                Text("每行 3 小节").tag(3)
-                Text("每行 4 小节").tag(4)
+                Text(i18n("每行 2 小节")).tag(2)
+                Text(i18n("每行 3 小节")).tag(3)
+                Text(i18n("每行 4 小节")).tag(4)
             }
             .labelsHidden()
             .frame(width: 130)
 
-            Button("选择 MusicXML…") { chooseFile() }
+            Button(i18n("选择 MusicXML…")) { chooseFile() }
                 .buttonStyle(.bordered)
         }
         .padding(.horizontal, 16)
@@ -860,14 +860,14 @@ struct JianpuView: View {
             Image(systemName: "music.note.list")
                 .font(.system(size: 34))
                 .foregroundStyle(Palette.textSecondary)
-            Text("这里只做一件事：把 MusicXML 变成简谱。")
+            Text(i18n("这里只做一件事：把 MusicXML 变成简谱。"))
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Palette.textPrimary)
-            Text("在 Dorico 里「文件 → 导出 → MusicXML」，再选进来。\n跟右边那台生成模型没有任何关系，不费显卡。")
+            Text(i18n("在 Dorico 里「文件 → 导出 → MusicXML」，再选进来。\n跟右边那台生成模型没有任何关系，不费显卡。"))
                 .font(.system(size: 12))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Palette.textSecondary)
-            Button("选择 MusicXML…") { chooseFile() }
+            Button(i18n("选择 MusicXML…")) { chooseFile() }
                 .buttonStyle(.borderedProminent)
             if !errorText.isEmpty {
                 Text(errorText)
@@ -894,7 +894,7 @@ struct JianpuView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.down.doc")
-                        Text(exporting ? "正在导出…" : "导出 PDF…")
+                        Text(exporting ? i18n("正在导出…") : i18n("导出 PDF…"))
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -918,23 +918,23 @@ struct JianpuView: View {
                                      UTType(filenameExtension: "mxl") ?? .xml]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.message = "选择 Dorico 导出的 MusicXML"
+        panel.message = i18n("选择 Dorico 导出的 MusicXML")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         load(url: url)
     }
 
     private func load(url: URL) {
         errorText = ""
-        message = "正在读…"
+        message = i18n("正在读…")
         do {
             let s = try JianpuXMLParser.parse(url: url)
             guard !s.measures.isEmpty else {
                 throw NSError(domain: "Jianpu", code: 3,
-                              userInfo: [NSLocalizedDescriptionKey: "这份谱子里没有小节。"])
+                              userInfo: [NSLocalizedDescriptionKey: i18n("这份谱子里没有小节。")])
             }
             score = s
             fileName = url.lastPathComponent
-            message = "读到了 \(s.measures.count) 小节，\(pages.count) 页。"
+            message = i18n("读到了 %@ 小节，%@ 页。", String(describing: (s.measures.count)), String(describing: (pages.count)))
             let env = ProcessInfo.processInfo.environment
             if let p = env["CS_JIANPU_PDF"], !p.isEmpty {
                 Task { @MainActor in
@@ -945,7 +945,7 @@ struct JianpuView: View {
         } catch {
             score = nil
             errorText = error.localizedDescription
-            message = "没读成。"
+            message = i18n("没读成。")
         }
     }
 
@@ -959,8 +959,8 @@ struct JianpuView: View {
         } else {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
-            let base = fileName.isEmpty ? "简谱" : (fileName as NSString).deletingPathExtension
-            panel.nameFieldStringValue = base + "-简谱.pdf"
+            let base = fileName.isEmpty ? i18n("简谱") : (fileName as NSString).deletingPathExtension
+            panel.nameFieldStringValue = base + i18n("-简谱.pdf")
             if panel.runModal() == .OK { target = panel.url }
         }
         guard let url = target else { return }
@@ -978,7 +978,7 @@ struct JianpuView: View {
         let pages = JianpuLayout.paginate(score, perLine: perLine)
         var mediaBox = CGRect(x: 0, y: 0, width: JianpuLayout.pageW, height: JianpuLayout.pageH)
         guard let pdf = CGContext(url as CFURL, mediaBox: &mediaBox, nil) else {
-            errorText = "PDF 文件建不出来。"
+            errorText = i18n("PDF 文件建不出来。")
             return
         }
         for (idx, page) in pages.enumerated() {
@@ -993,6 +993,6 @@ struct JianpuView: View {
             pdf.endPDFPage()
         }
         pdf.closePDF()
-        message = "PDF 存好了：\(url.lastPathComponent)"
+        message = i18n("PDF 存好了：%@", String(describing: (url.lastPathComponent)))
     }
 }

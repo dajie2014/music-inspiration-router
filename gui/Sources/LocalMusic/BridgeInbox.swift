@@ -159,7 +159,7 @@ enum BridgeInbox {
         } catch {
             // ★ 写不出来**不能沉默**：对面那边只会显示"还没收到"，
             //   谁也看不出到底是谁的问题（这一行专供 `CS_BRIDGE_PROBE` 自检看）。
-            NSLog("[ComposerBridge] 写回信箱失败：\(error)")
+            NSLog(i18n("[ComposerBridge] 写回信箱失败：%@", String(describing: (error))))
         }
     }
 }

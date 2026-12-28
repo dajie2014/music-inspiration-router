@@ -90,21 +90,21 @@ struct AceExamplesSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("ACE Music 官方示例").font(.system(size: 14, weight: .semibold))
-                Text("点一条：描述和歌词一起填进去（\(examples.count) 条官方 + \(prompts.count) 条我的）")
+                Text(i18n("ACE Music 官方示例")).font(.system(size: 14, weight: .semibold))
+                Text(i18n("点一条：描述和歌词一起填进去（%@ 条官方 + %@ 条我的）", String(describing: (examples.count)), String(describing: (prompts.count))))
                     .font(.system(size: 11)).foregroundStyle(Palette.textSecondary)
                 Spacer()
-                Button("随机一条") {
+                Button(i18n("随机一条")) {
                     if let ex = examples.randomElement() { onPick(ex.caption, ex.lyrics ?? "") ; dismiss() }
                 }
                 .disabled(examples.isEmpty)
-                Button("关闭") { dismiss() }.keyboardShortcut(.escape)
+                Button(i18n("关闭")) { dismiss() }.keyboardShortcut(.escape)
             }
             .padding(12)
             Divider()
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Palette.textSecondary)
-                TextField("搜关键词（如 jazz、rock、zh、中文、country）", text: $query)
+                TextField(i18n("搜关键词（如 jazz、rock、zh、中文、country）"), text: $query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
             }
@@ -114,7 +114,7 @@ struct AceExamplesSheet: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(families, id: \.self) { f in
-                        Button(f) { family = f }
+                        Button(i18n(f)) { family = f }
                             .buttonStyle(.plain)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(family == f ? .white : Palette.textPrimary)
@@ -130,13 +130,13 @@ struct AceExamplesSheet: View {
             Divider()
             // 保存提交：把当前表单里的描述+歌词（已手动改过的）存成「我的提示词」
             HStack(spacing: 8) {
-                Text("把当前描述+歌词存成「我的提示词」：")
+                Text(i18n("把当前描述+歌词存成「我的提示词」："))
                     .font(.system(size: 11)).foregroundStyle(Palette.textSecondary)
-                TextField("起个名字（留空 = 用描述开头）", text: $saveName)
+                TextField(i18n("起个名字（留空 = 用描述开头）"), text: $saveName)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
                     .frame(maxWidth: 260)
-                Button("保存提交") { saveCurrent() }
+                Button(i18n("保存提交")) { saveCurrent() }
                     .disabled(currentCaption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if !saveStatus.isEmpty {
                     Text(saveStatus).font(.system(size: 11)).foregroundStyle(Palette.textSecondary)
@@ -153,15 +153,15 @@ struct AceExamplesSheet: View {
     @ViewBuilder
     private var content: some View {
         if loading {
-            ProgressView("正在取官方示例…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView(i18n("正在取官方示例…")).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if !errorText.isEmpty {
-            Text("取不到官方示例：\(errorText)")
+            Text(i18n("取不到官方示例：%@", String(describing: (errorText))))
                 .foregroundStyle(Color(red: 0.85, green: 0.55, blue: 0.15))
                 .padding(20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if family == "我的提示词" {
             if filteredPrompts.isEmpty {
-                Text("还没有保存过提示词 —— 改好描述/歌词，点下面「保存提交」。")
+                Text(i18n("还没有保存过提示词 —— 改好描述/歌词，点下面「保存提交」。"))
                     .font(.system(size: 12)).foregroundStyle(Palette.textSecondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -173,7 +173,7 @@ struct AceExamplesSheet: View {
                                 dismiss()
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text((p.name ?? "我的提示词") + "  [我的]")
+                                    Text((p.name ?? "我的提示词") + i18n("  [我的]"))
                                         .font(.system(size: 12, weight: .medium))
                                         .foregroundStyle(Palette.textPrimary)
                                     Text(String((p.caption ?? "").prefix(170)))
@@ -232,7 +232,7 @@ struct AceExamplesSheet: View {
         defer { loading = false }
         if examples.isEmpty {
             guard let url = URL(string: "http://127.0.0.1:23765/examples.json") else {
-                errorText = "地址不对"
+                errorText = i18n("地址不对")
                 return
             }
             do {
@@ -272,13 +272,13 @@ struct AceExamplesSheet: View {
             do {
                 let (_, resp) = try await URLSession.shared.data(for: req)
                 if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                    await MainActor.run { saveStatus = "保存失败（HTTP \(http.statusCode)）" }
+                    await MainActor.run { saveStatus = i18n("保存失败（HTTP %@）", String(describing: (http.statusCode))) }
                     return
                 }
-                await MainActor.run { saveName = ""; saveStatus = "已存进「我的提示词」：《\(name)》" }
+                await MainActor.run { saveName = ""; saveStatus = i18n("已存进「我的提示词」：《%@》", String(describing: (name))) }
                 await loadPrompts()
             } catch {
-                await MainActor.run { saveStatus = "保存失败：\(error.localizedDescription)" }
+                await MainActor.run { saveStatus = i18n("保存失败：%@", String(describing: (error.localizedDescription))) }
             }
         }
     }

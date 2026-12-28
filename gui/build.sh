@@ -121,6 +121,17 @@ echo "  版本历史已装入（CHANGELOG.md · ${VERSION}）"
 printf '%s\n' "$ROOT" > "$OUT_APP/Contents/Resources/root.txt"
 echo "  源码根已写入（root.txt）"
 
+# 《界面语言》词表（2026-12-26）：和 ACE MIR 同一份 11 种语言名单。
+# 由 gui/i18n-work/build_i18n.py 从 tr/*.json 合并成 gui/i18n-mir.json。
+I18N="$GUI_DIR/i18n-mir.json"
+if [ -f "$I18N" ]; then
+  cp "$I18N" "$OUT_APP/Contents/Resources/i18n-mir.json"
+  echo "  界面语言词表已装入（i18n-mir.json）"
+else
+  echo "!! 缺少 $(basename "$I18N") —— 界面会只有中文。" >&2
+  exit 1
+fi
+
 cat > "$OUT_APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -17,7 +17,7 @@ enum WaveformBridge {
     /// 用户只需要记住一个位置。
     static var folder: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Music/灵感路由-交接", isDirectory: true)
+            .appendingPathComponent(i18n("Music/灵感路由-交接"), isDirectory: true)
     }
 
     struct Result {
@@ -34,17 +34,17 @@ enum WaveformBridge {
     /// - Returns: 一句话，界面直接显示
     static func send(title: String, audio: URL?, midi: URL?) -> Result {
         guard audio != nil || midi != nil else {
-            return Result(ok: false, message: "这一首还没有音频或 MIDI，没东西可送。")
+            return Result(ok: false, message: i18n("这一首还没有音频或 MIDI，没东西可送。"))
         }
 
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
-            return Result(ok: false, message: "建不了交接文件夹：\(error.localizedDescription)")
+            return Result(ok: false, message: i18n("建不了交接文件夹：%@", String(describing: (error.localizedDescription))))
         }
 
-        let stem = FileName.safe(title.isEmpty ? "未命名" : title)
+        let stem = FileName.safe(title.isEmpty ? i18n("未命名") : title)
         var sent: [String] = []
         var failed: [String] = []
 
@@ -65,7 +65,7 @@ enum WaveformBridge {
                 try fm.copyItem(at: audio, to: folder.appendingPathComponent(name))
                 sent.append(name)
             } catch {
-                failed.append("音频（\(error.localizedDescription)）")
+                failed.append(i18n("音频（%@）", String(describing: (error.localizedDescription))))
             }
         }
 
@@ -73,12 +73,12 @@ enum WaveformBridge {
         NSWorkspace.shared.open(folder)
 
         if sent.isEmpty {
-            return Result(ok: false, message: "没送成功：\(failed.joined(separator: "；"))")
+            return Result(ok: false, message: i18n("没送成功：%@", String(describing: (failed.joined(separator: "；")))))
         }
-        var message = "已送到「\(folder.lastPathComponent)」：\(sent.joined(separator: "、"))"
-            + " —— 在 Waveform 里拖进去就行"
+        var message = i18n("已送到「%@」：%@", String(describing: (folder.lastPathComponent)), String(describing: (sent.joined(separator: "、"))))
+            + i18n(" —— 在 Waveform 里拖进去就行")
         if !failed.isEmpty {
-            message += "；没送成：\(failed.joined(separator: "；"))"
+            message += i18n("；没送成：%@", String(describing: (failed.joined(separator: "；"))))
         }
         return Result(ok: true, message: message)
     }

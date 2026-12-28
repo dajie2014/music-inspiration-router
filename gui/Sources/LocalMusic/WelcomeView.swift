@@ -42,7 +42,7 @@ final class WelcomeWindow {
         panel.level = .floating
         panel.isReleasedWhenClosed = false
         // 无标题栏也得有个名：抓图/排查时「窗口清单」里靠它认人。
-        panel.title = "欢迎"
+        panel.title = i18n("欢迎")
         panel.contentView = NSHostingView(rootView: WelcomeView { [weak self] in
             self?.dismiss()
         })
@@ -108,7 +108,7 @@ struct WelcomeView: View {
                 //    于是整个竖排布局被顶开 —— 2026-10-12 实测就撞上了：
                 //    谱号被挤到贴着窗口上沿、副标题跟底部那行字叠在了一起。
                 //    `.background` 的尺寸跟着宿主走，文字占多大它占多大。
-                Text("灵感路由")
+                Text(i18n("灵感路由"))
                     .font(.system(size: 34, weight: .semibold, design: .rounded))
                     .tracking(2.5)
                     .foregroundStyle(.white)
@@ -145,7 +145,7 @@ struct WelcomeView: View {
                 // **2026-10-16 曾改成「纯线下AI歌曲创作」**（那阵只出带唱的歌）；
                 // **2026-10-18 他改回「音乐创作」** —— 现在它能出歌、也能出纯器乐，
                 // 还能把音频/谱子送进 ACE 和 Live，「歌曲」已经说小了。
-                Text("纯线下AI音乐创作")
+                Text(i18n("纯线下AI音乐创作"))
                     .font(.system(size: 13))
                     .tracking(2.5)
                     .foregroundStyle(.white.opacity(0.48))
@@ -153,7 +153,7 @@ struct WelcomeView: View {
                 Spacer(minLength: 0)
 
                 HStack(spacing: 10) {
-                    Text("点一下进来")
+                    Text(i18n("点一下进来"))
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.3))
                     Text("v\(VersionHistory.currentVersion)")

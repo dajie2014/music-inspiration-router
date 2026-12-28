@@ -78,13 +78,13 @@ enum ScorePlayer {
         /// ★ 按项目规矩：数字要先翻译。所以这里说的是「几个音、大约多久」，
         ///   而不是「noteCount = 435」。
         var summary: String {
-            guard !notes.isEmpty else { return "这份谱子里没有可奏的音。" }
+            guard !notes.isEmpty else { return i18n("这份谱子里没有可奏的音。") }
             let total = Int(seconds.rounded())
             let m = total / 60
             let s = total % 60
-            let length = m > 0 ? "\(m) 分 \(s) 秒" : "\(s) 秒"
-            let partText = parts.count > 1 ? "\(parts.count) 个声部" : "1 个声部"
-            return "\(partText) · \(notes.count) 个音 · 约 \(length) · 速度 \(Int(tempo))"
+            let length = m > 0 ? i18n("%@ 分 %@ 秒", String(describing: (m)), String(describing: (s))) : i18n("%@ 秒", String(describing: (s)))
+            let partText = parts.count > 1 ? i18n("%@ 个声部", String(describing: (parts.count))) : i18n("1 个声部")
+            return i18n("%@ · %@ 个音 · 约 %@ · 速度 %@", String(describing: (partText)), String(describing: (notes.count)), String(describing: (length)), String(describing: (Int(tempo))))
         }
     }
 
@@ -96,10 +96,10 @@ enum ScorePlayer {
 
         var errorDescription: String? {
             switch self {
-            case .unreadable(let why):  return "这份谱子打不开：\(why)"
-            case .notMusicXML(let why): return "这不像一份 MusicXML：\(why)"
-            case .silent:               return "这份谱子里没有能奏出来的音。"
-            case .engine(let why):      return "出声这一步没成：\(why)"
+            case .unreadable(let why):  return i18n("这份谱子打不开：%@", String(describing: (why)))
+            case .notMusicXML(let why): return i18n("这不像一份 MusicXML：%@", String(describing: (why)))
+            case .silent:               return i18n("这份谱子里没有能奏出来的音。")
+            case .engine(let why):      return i18n("出声这一步没成：%@", String(describing: (why)))
             }
         }
     }
@@ -108,21 +108,21 @@ enum ScorePlayer {
 
     static func load(_ url: URL) throws -> Playable {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            throw Failure.unreadable("找不到 \(url.lastPathComponent)")
+            throw Failure.unreadable(i18n("找不到 %@", String(describing: (url.lastPathComponent))))
         }
         guard url.pathExtension.lowercased() != "abc" else {
-            throw Failure.unreadable("这一版只认 MusicXML。ABC 先转成 MusicXML 再听。")
+            throw Failure.unreadable(i18n("这一版只认 MusicXML。ABC 先转成 MusicXML 再听。"))
         }
         guard let parser = XMLParser(contentsOf: url) else {
-            throw Failure.unreadable("\(url.lastPathComponent) 不是文本 XML")
+            throw Failure.unreadable(i18n("%@ 不是文本 XML", String(describing: (url.lastPathComponent))))
         }
         let reader = MusicXMLPlayReader()
         parser.delegate = reader
         guard parser.parse() else {
-            throw Failure.notMusicXML(parser.parserError?.localizedDescription ?? "解析中断")
+            throw Failure.notMusicXML(parser.parserError?.localizedDescription ?? i18n("解析中断"))
         }
         guard reader.sawScorePartwise else {
-            throw Failure.notMusicXML("里面没有 <score-partwise>")
+            throw Failure.notMusicXML(i18n("里面没有 <score-partwise>"))
         }
         return reader.finish()
     }
@@ -138,7 +138,7 @@ enum ScorePlayer {
 
         let sampleRate = 44_100.0
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
-            throw Failure.engine("系统不支持这个采样格式")
+            throw Failure.engine(i18n("系统不支持这个采样格式"))
         }
 
         let engine = AVAudioEngine()
@@ -204,7 +204,7 @@ enum ScorePlayer {
         }
         guard let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat,
                                             frameCapacity: blockSize) else {
-            throw Failure.engine("开不出渲染缓冲")
+            throw Failure.engine(i18n("开不出渲染缓冲"))
         }
 
         var onCursor = 0
@@ -231,7 +231,7 @@ enum ScorePlayer {
 
             let status = try engine.renderOffline(frames, to: buffer)
             guard status == .success else {
-                throw Failure.engine("渲染中断（\(status.rawValue)）")
+                throw Failure.engine(i18n("渲染中断（%@）", String(describing: (status.rawValue))))
             }
             try outFile.write(from: buffer)
             frame += AVAudioFramePosition(frames)

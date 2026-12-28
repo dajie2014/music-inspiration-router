@@ -14,24 +14,24 @@ import Foundation
 enum GeneralMIDI {
 
     /// 0–127，标准 GM 音色表。下标就是 program 号。
-    static let chinese: [String] = [
-        "原声大钢琴", "明亮钢琴", "电钢琴", "酒吧钢琴", "电钢琴 1", "电钢琴 2", "羽管键琴", "击弦古钢琴",
-        "钢片琴", "钟琴", "八音盒", "颤音琴", "马林巴", "木琴", "管钟", "扬琴",
-        "拉杆风琴", "打击风琴", "摇滚风琴", "教堂风琴", "簧风琴", "手风琴", "口琴", "探戈手风琴",
-        "尼龙弦吉他", "钢弦吉他", "爵士电吉他", "清音电吉他", "闷音电吉他", "过载吉他", "失真吉他", "吉他泛音",
-        "原声贝斯", "指弹电贝斯", "拨片电贝斯", "无品贝斯", "击弦贝斯 1", "击弦贝斯 2", "合成贝斯 1", "合成贝斯 2",
-        "小提琴", "中提琴", "大提琴", "低音提琴", "震音弦乐", "拨弦弦乐", "竖琴", "定音鼓",
-        "弦乐合奏 1", "弦乐合奏 2", "合成弦乐 1", "合成弦乐 2", "人声合唱「啊」", "人声「哦」", "合成人声", "管弦乐重击",
-        "小号", "长号", "大号", "弱音小号", "圆号", "铜管乐组", "合成铜管 1", "合成铜管 2",
-        "高音萨克斯", "中音萨克斯", "次中音萨克斯", "上低音萨克斯", "双簧管", "英国管", "大管", "单簧管",
-        "短笛", "长笛", "竖笛", "排箫", "吹瓶", "尺八", "哨笛", "陶笛",
-        "方波主音", "锯齿主音", "汽笛主音", "气声主音", "洋琴主音", "人声主音", "五度主音", "贝斯主音",
-        "新时代音垫", "温暖音垫", "复音音垫", "合唱音垫", "弓弦音垫", "金属音垫", "光晕音垫", "扫频音垫",
-        "雨声", "音轨", "水晶", "大气", "明亮", "精灵", "回声", "科幻",
-        "西塔琴", "班卓琴", "三味线", "日本筝", "卡林巴", "风笛", "民谣小提琴", "唢呐",
-        "铃铛", "阿哥哥铃", "钢鼓", "木鱼", "太鼓", "旋律嗵鼓", "合成鼓", "反镲",
-        "吉他品噪", "呼吸声", "海浪", "鸟鸣", "电话铃", "直升机", "掌声", "枪声"
-    ]
+    static var chinese: [String] { [
+        i18n("原声大钢琴"), i18n("明亮钢琴"), i18n("电钢琴"), i18n("酒吧钢琴"), i18n("电钢琴 1"), i18n("电钢琴 2"), i18n("羽管键琴"), i18n("击弦古钢琴"),
+        i18n("钢片琴"), i18n("钟琴"), i18n("八音盒"), i18n("颤音琴"), i18n("马林巴"), i18n("木琴"), i18n("管钟"), i18n("扬琴"),
+        i18n("拉杆风琴"), i18n("打击风琴"), i18n("摇滚风琴"), i18n("教堂风琴"), i18n("簧风琴"), i18n("手风琴"), i18n("口琴"), i18n("探戈手风琴"),
+        i18n("尼龙弦吉他"), i18n("钢弦吉他"), i18n("爵士电吉他"), i18n("清音电吉他"), i18n("闷音电吉他"), i18n("过载吉他"), i18n("失真吉他"), i18n("吉他泛音"),
+        i18n("原声贝斯"), i18n("指弹电贝斯"), i18n("拨片电贝斯"), i18n("无品贝斯"), i18n("击弦贝斯 1"), i18n("击弦贝斯 2"), i18n("合成贝斯 1"), i18n("合成贝斯 2"),
+        i18n("小提琴"), i18n("中提琴"), i18n("大提琴"), i18n("低音提琴"), i18n("震音弦乐"), i18n("拨弦弦乐"), i18n("竖琴"), i18n("定音鼓"),
+        i18n("弦乐合奏 1"), i18n("弦乐合奏 2"), i18n("合成弦乐 1"), i18n("合成弦乐 2"), i18n("人声合唱「啊」"), i18n("人声「哦」"), i18n("合成人声"), i18n("管弦乐重击"),
+        i18n("小号"), i18n("长号"), i18n("大号"), i18n("弱音小号"), i18n("圆号"), i18n("铜管乐组"), i18n("合成铜管 1"), i18n("合成铜管 2"),
+        i18n("高音萨克斯"), i18n("中音萨克斯"), i18n("次中音萨克斯"), i18n("上低音萨克斯"), i18n("双簧管"), i18n("英国管"), i18n("大管"), i18n("单簧管"),
+        i18n("短笛"), i18n("长笛"), i18n("竖笛"), i18n("排箫"), i18n("吹瓶"), i18n("尺八"), i18n("哨笛"), i18n("陶笛"),
+        i18n("方波主音"), i18n("锯齿主音"), i18n("汽笛主音"), i18n("气声主音"), i18n("洋琴主音"), i18n("人声主音"), i18n("五度主音"), i18n("贝斯主音"),
+        i18n("新时代音垫"), i18n("温暖音垫"), i18n("复音音垫"), i18n("合唱音垫"), i18n("弓弦音垫"), i18n("金属音垫"), i18n("光晕音垫"), i18n("扫频音垫"),
+        i18n("雨声"), i18n("音轨"), i18n("水晶"), i18n("大气"), i18n("明亮"), i18n("精灵"), i18n("回声"), i18n("科幻"),
+        i18n("西塔琴"), i18n("班卓琴"), i18n("三味线"), i18n("日本筝"), i18n("卡林巴"), i18n("风笛"), i18n("民谣小提琴"), i18n("唢呐"),
+        i18n("铃铛"), i18n("阿哥哥铃"), i18n("钢鼓"), i18n("木鱼"), i18n("太鼓"), i18n("旋律嗵鼓"), i18n("合成鼓"), i18n("反镲"),
+        i18n("吉他品噪"), i18n("呼吸声"), i18n("海浪"), i18n("鸟鸣"), i18n("电话铃"), i18n("直升机"), i18n("掌声"), i18n("枪声")
+    ] }
 
     /// 英文名 —— 写进 MIDI 的「乐器名」栏（`FF 04`）。
     static let english: [String] = [
@@ -107,10 +107,10 @@ enum MIDITrackNames {
     static func annotate(_ url: URL) throws -> [Track] {
         let data = try Data(contentsOf: url)
         guard data.count > 14, data[0..<4] == Data("MThd".utf8) else {
-            throw Failure.badFile("这不是一个 MIDI 文件")
+            throw Failure.badFile(i18n("这不是一个 MIDI 文件"))
         }
         let headerLength = Int(beInt(data, 4))
-        guard data.count >= 8 + headerLength else { throw Failure.badFile("文件头不完整") }
+        guard data.count >= 8 + headerLength else { throw Failure.badFile(i18n("文件头不完整")) }
         let header = data[0..<(8 + headerLength)]
 
         var position = 8 + headerLength
@@ -121,7 +121,7 @@ enum MIDITrackNames {
         while position + 8 <= data.count, data[position..<(position + 4)] == Data("MTrk".utf8) {
             let length = Int(beInt(data, position + 4))
             let start = position + 8
-            guard start + length <= data.count else { throw Failure.badFile("轨道长度不对") }
+            guard start + length <= data.count else { throw Failure.badFile(i18n("轨道长度不对")) }
             let body = data[start..<(start + length)]
 
             let parsed = try parse(body)
@@ -145,7 +145,7 @@ enum MIDITrackNames {
         case badFile(String)
         var errorDescription: String? {
             switch self {
-            case .badFile(let why): return "这条 MIDI 没法改名：\(why)"
+            case .badFile(let why): return i18n("这条 MIDI 没法改名：%@", String(describing: (why)))
             }
         }
     }
@@ -182,7 +182,7 @@ enum MIDITrackNames {
 
             if status < 0x80 {
                 // running status：沿用上一个 status
-                guard let running else { throw Failure.badFile("轨道里有一条对不上的事件") }
+                guard let running else { throw Failure.badFile(i18n("轨道里有一条对不上的事件")) }
                 status = running
             } else {
                 index += 1
@@ -194,11 +194,11 @@ enum MIDITrackNames {
 
             switch status {
             case 0xFF:
-                guard index < body.endIndex else { throw Failure.badFile("元事件断了") }
+                guard index < body.endIndex else { throw Failure.badFile(i18n("元事件断了")) }
                 let type = body[index]; index += 1
                 let (length, afterLength) = try readVLQ(body, index)
                 index = afterLength
-                guard index + length <= body.endIndex else { throw Failure.badFile("元事件长度不对") }
+                guard index + length <= body.endIndex else { throw Failure.badFile(i18n("元事件长度不对")) }
                 let payload = body[index..<(index + length)]
                 index += length
                 switch type {
@@ -218,7 +218,7 @@ enum MIDITrackNames {
             case 0xF0, 0xF7:
                 let (length, afterLength) = try readVLQ(body, index)
                 index = afterLength
-                guard index + length <= body.endIndex else { throw Failure.badFile("系统消息断了") }
+                guard index + length <= body.endIndex else { throw Failure.badFile(i18n("系统消息断了")) }
                 index += length
                 events.append(Event(delta: delta,
                                     bytes: [status] + vlqBytes(length) + [UInt8](body[afterLength..<(afterLength + length)]),
@@ -234,7 +234,7 @@ enum MIDITrackNames {
             case 0xC0, 0xD0: dataCount = 1
             default:          dataCount = 2
             }
-            guard index + dataCount <= body.endIndex else { throw Failure.badFile("音符事件断了") }
+            guard index + dataCount <= body.endIndex else { throw Failure.badFile(i18n("音符事件断了")) }
             let payload = [UInt8](body[index..<(index + dataCount)])
             index += dataCount
             if high == 0xC0, let program = payload.first {
@@ -327,7 +327,7 @@ enum MIDITrackNames {
 
         var track: Track
         if channel == 9 {
-            track = Track(english: "Drums", chinese: "鼓")
+            track = Track(english: "Drums", chinese: i18n("鼓"))
         } else if let program {
             track = Track(english: GeneralMIDI.englishName(for: program),
                           chinese: GeneralMIDI.chineseName(for: program))
@@ -381,8 +381,8 @@ enum MIDITrackNames {
             value = (value << 7) | Int(byte & 0x7F)
             count += 1
             if byte & 0x80 == 0 { return (value, index) }
-            if count > 4 { throw Failure.badFile("可变长数字太长") }
+            if count > 4 { throw Failure.badFile(i18n("可变长数字太长")) }
         }
-        throw Failure.badFile("文件提前结束")
+        throw Failure.badFile(i18n("文件提前结束"))
     }
 }

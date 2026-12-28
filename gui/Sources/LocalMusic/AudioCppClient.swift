@@ -143,16 +143,16 @@ enum AudioCppClient {
         /// 一句人话，直接摆在按钮底下。
         var human: String {
             if cli == nil {
-                return "没找到 audio.cpp 的程序（audiocpp_cli）。装上之后在偏好设置里指一下路径。"
+                return i18n("没找到 audio.cpp 的程序（audiocpp_cli）。装上之后在偏好设置里指一下路径。")
             }
             if sheetSage2 == nil && muscriptor == nil && htdemucs == nil {
-                return "找到程序了，但没找到 SheetSage2、MuScriptor 或 htdemucs 的模型文件。"
+                return i18n("找到程序了，但没找到 SheetSage2、MuScriptor 或 htdemucs 的模型文件。")
             }
             var bits: [String] = []
-            if sheetSage2 != nil { bits.append("出谱") }
-            if muscriptor != nil { bits.append("出 MIDI") }
-            if canTranscribeLyrics { bits.append(canTranscribeGerman ? "扒歌词（含德语）" : "扒歌词") }
-            return "音频转谱已就绪（\(bits.joined(separator: " / "))）"
+            if sheetSage2 != nil { bits.append(i18n("出谱")) }
+            if muscriptor != nil { bits.append(i18n("出 MIDI")) }
+            if canTranscribeLyrics { bits.append(canTranscribeGerman ? i18n("扒歌词（含德语）") : i18n("扒歌词")) }
+            return i18n("音频转谱已就绪（%@）", String(describing: (bits.joined(separator: " / "))))
         }
     }
 
@@ -179,8 +179,8 @@ enum AudioCppClient {
         var errorDescription: String? {
             switch self {
             case .notInstalled(let why):    return why
-            case .needsConversion(let why): return "这段音频转不了：\(why)"
-            case .failed(let why):          return "识谱没成功：\(why)"
+            case .needsConversion(let why): return i18n("这段音频转不了：%@", String(describing: (why)))
+            case .failed(let why):          return i18n("识谱没成功：%@", String(describing: (why)))
             }
         }
     }
@@ -208,7 +208,7 @@ enum AudioCppClient {
         ])
         guard result.code == 0, let text = try? String(contentsOf: output, encoding: .utf8),
               !text.isEmpty else {
-            throw Failure.failed("没写出谱子（退出码 \(result.code)）。\(result.tail)")
+            throw Failure.failed(i18n("没写出谱子（退出码 %@）。%@", String(describing: (result.code)), String(describing: (result.tail))))
         }
         return text
     }
@@ -272,7 +272,7 @@ enum AudioCppClient {
 
         let result = try await run(cli, args)
         guard result.code == 0, FileManager.default.fileExists(atPath: output.path) else {
-            throw Failure.failed("没写出 MIDI（退出码 \(result.code)）。\(result.tail)")
+            throw Failure.failed(i18n("没写出 MIDI（退出码 %@）。%@", String(describing: (result.code)), String(describing: (result.tail))))
         }
         guard let eventsOut, let data = try? Data(contentsOf: eventsOut) else { return [] }
         return instrumentsUsed(in: data)
@@ -324,7 +324,7 @@ enum AudioCppClient {
         // 同上：只删自己转出来的那份
         defer { if prepared.temporary { try? FileManager.default.removeItem(at: prepared.url) } }
 
-        let stems = outDir.appendingPathComponent("人声分离")
+        let stems = outDir.appendingPathComponent(i18n("人声分离"))
         try? FileManager.default.createDirectory(at: stems, withIntermediateDirectories: true)
 
         let sepResult = try await run(cli, [
@@ -338,7 +338,7 @@ enum AudioCppClient {
         let vocals = stems.appendingPathComponent("vocals.wav")
         guard sepResult.code == 0,
               FileManager.default.fileExists(atPath: vocals.path) else {
-            throw Failure.failed("拆人声没成功（退出码 \(sepResult.code)）。\(sepResult.tail)")
+            throw Failure.failed(i18n("拆人声没成功（退出码 %@）。%@", String(describing: (sepResult.code)), String(describing: (sepResult.tail))))
         }
 
         // ① 先用快的那个认一遍
@@ -351,7 +351,7 @@ enum AudioCppClient {
         ])
         var text = extractText(from: quickLog)
         guard !text.isEmpty else {
-            throw Failure.failed("认不出字来。换一首人声更清楚的再试。")
+            throw Failure.failed(i18n("认不出字来。换一首人声更清楚的再试。"))
         }
 
         // ② 看着像德语 → 换 Whisper 重认
@@ -369,7 +369,7 @@ enum AudioCppClient {
             if !verbatim.isEmpty { text = verbatim }
         }
 
-        let out = outDir.appendingPathComponent("歌词.txt")
+        let out = outDir.appendingPathComponent(i18n("歌词.txt"))
         try? text.write(to: out, atomically: true, encoding: .utf8)
 
         // ③ 顺手给每个字打上时间。对齐器一次只吃 30 秒，所以按 25 秒分段。
@@ -515,11 +515,11 @@ enum AudioCppClient {
 
         guard !words.isEmpty else { return [] }
         if let enc = try? JSONEncoder().encode(words), let s = String(data: enc, encoding: .utf8) {
-            try? s.write(to: outDir.appendingPathComponent("歌词对齐.json"),
+            try? s.write(to: outDir.appendingPathComponent(i18n("歌词对齐.json")),
                          atomically: true, encoding: .utf8)
         }
         let linesOut = words.map { String(format: "%7.2f  %@", $0.start, $0.word) }
-        try? linesOut.joined(separator: "\n").write(to: outDir.appendingPathComponent("歌词时间.txt"),
+        try? linesOut.joined(separator: "\n").write(to: outDir.appendingPathComponent(i18n("歌词时间.txt")),
                                                     atomically: true, encoding: .utf8)
         return words
     }
@@ -589,11 +589,11 @@ enum AudioCppClient {
         guard !words.isEmpty else { return [] }
         if let encoded = try? JSONEncoder().encode(words),
            let jsonText = String(data: encoded, encoding: .utf8) {
-            try? jsonText.write(to: outDir.appendingPathComponent("歌词对齐.json"),
+            try? jsonText.write(to: outDir.appendingPathComponent(i18n("歌词对齐.json")),
                                 atomically: true, encoding: .utf8)
         }
         let lines = words.map { String(format: "%7.2f  %@", $0.start, $0.word) }
-        try? lines.joined(separator: "\n").write(to: outDir.appendingPathComponent("歌词时间.txt"),
+        try? lines.joined(separator: "\n").write(to: outDir.appendingPathComponent(i18n("歌词时间.txt")),
                                                 atomically: true, encoding: .utf8)
         return words
     }
@@ -633,11 +633,11 @@ enum AudioCppClient {
         // 写两份：JSON（给程序用）、文本（给人看）
         if let encoded = try? JSONEncoder().encode(words),
            let jsonText = String(data: encoded, encoding: .utf8) {
-            try? jsonText.write(to: outDir.appendingPathComponent("歌词对齐.json"),
+            try? jsonText.write(to: outDir.appendingPathComponent(i18n("歌词对齐.json")),
                                 atomically: true, encoding: .utf8)
         }
         let lines = words.map { String(format: "%7.2f  %@", $0.start, $0.word) }
-        try? lines.joined(separator: "\n").write(to: outDir.appendingPathComponent("歌词时间.txt"),
+        try? lines.joined(separator: "\n").write(to: outDir.appendingPathComponent(i18n("歌词时间.txt")),
                                                 atomically: true, encoding: .utf8)
         return words
     }
@@ -758,7 +758,7 @@ enum AudioCppClient {
             let format = inFile.processingFormat
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format,
                                                 frameCapacity: AVAudioFrameCount(inFile.length)) else {
-                throw Failure.needsConversion("这份音频读不进内存")
+                throw Failure.needsConversion(i18n("这份音频读不进内存"))
             }
             try inFile.read(into: buffer)
 
@@ -797,7 +797,7 @@ enum AudioCppClient {
             let inFormat = inFile.processingFormat
             guard let outFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2),
                   let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
-                throw Failure.needsConversion("这份音频转不了 44.1k")
+                throw Failure.needsConversion(i18n("这份音频转不了 44.1k"))
             }
             let settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
@@ -811,14 +811,14 @@ enum AudioCppClient {
 
             let frames = AVAudioFrameCount(inFile.length)
             guard let inBuf = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: frames) else {
-                throw Failure.needsConversion("这份音频太大，读不进内存")
+                throw Failure.needsConversion(i18n("这份音频太大，读不进内存"))
             }
             try inFile.read(into: inBuf)
 
             let ratio = 44100.0 / inFormat.sampleRate
             let cap = AVAudioFrameCount(Double(inBuf.frameLength) * ratio) + 8192
             guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else {
-                throw Failure.needsConversion("这份音频太大，转不了")
+                throw Failure.needsConversion(i18n("这份音频太大，转不了"))
             }
             var convError: NSError?
             var supplied = false
@@ -850,7 +850,7 @@ enum AudioCppClient {
             let inFormat = inFile.processingFormat
             guard let outFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
                   let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
-                throw Failure.needsConversion("这份音频转不了 16k")
+                throw Failure.needsConversion(i18n("这份音频转不了 16k"))
             }
             let settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
@@ -863,13 +863,13 @@ enum AudioCppClient {
             let outFile = try AVAudioFile(forWriting: target, settings: settings)
             let frames = AVAudioFrameCount(inFile.length)
             guard let inBuf = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: frames) else {
-                throw Failure.needsConversion("这份音频太大，读不进内存")
+                throw Failure.needsConversion(i18n("这份音频太大，读不进内存"))
             }
             try inFile.read(into: inBuf)
             let ratio = 16000.0 / inFormat.sampleRate
             let cap = AVAudioFrameCount(Double(inBuf.frameLength) * ratio) + 8192
             guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else {
-                throw Failure.needsConversion("这份音频太大，转不了")
+                throw Failure.needsConversion(i18n("这份音频太大，转不了"))
             }
             var convError: NSError?
             var supplied = false
@@ -936,7 +936,7 @@ enum AudioCppClient {
             do {
                 try process.run()
             } catch {
-                finish(.failure(Failure.failed("程序起不来：\(error.localizedDescription)")))
+                finish(.failure(Failure.failed(i18n("程序起不来：%@", String(describing: (error.localizedDescription))))))
                 return
             }
 
@@ -944,7 +944,7 @@ enum AudioCppClient {
                 if process.isRunning {
                     process.terminate()
                     finish(.success(RunResult(code: -1,
-                                              tail: "十分钟还没跑完，已经把它停了。")))
+                                              tail: i18n("十分钟还没跑完，已经把它停了。"))))
                 }
             }
         }
@@ -979,7 +979,7 @@ enum AudioCppClient {
                 finish(.success(String(data: data, encoding: .utf8) ?? ""))
             }
             do { try process.run() } catch {
-                finish(.failure(Failure.failed("程序起不来：\(error.localizedDescription)")))
+                finish(.failure(Failure.failed(i18n("程序起不来：%@", String(describing: (error.localizedDescription))))))
                 return
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {

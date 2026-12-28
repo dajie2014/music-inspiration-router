@@ -3,7 +3,7 @@
 # 电脑重启过 = 服务没了 = 手机连不上，再双击这里一次。
 cd "$(dirname "$0")" || exit 1
 
-PORT="${MIR_PORT:-7871}"
+PORT="${MIR_PORT:-7875}"
 TAILSCALE=/usr/local/bin/tailscale
 
 # 局域网地址：别写死 en0 —— 这台机器的局域网地址在 en1。

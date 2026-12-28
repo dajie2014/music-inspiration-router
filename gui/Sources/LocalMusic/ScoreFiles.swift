@@ -20,7 +20,7 @@ enum ScoreFormat: String {
 
     /// 用在提示与说明里 —— 说清这一种是给谁看的。
     var humanName: String {
-        self == .xml ? "MusicXML（Dorico 直接打开）" : "ABC（YuE2 认的记谱文本）"
+        self == .xml ? i18n("MusicXML（Dorico 直接打开）") : i18n("ABC（YuE2 认的记谱文本）")
     }
 
     /// 判定一份文件是 MusicXML 还是 abc。
@@ -65,9 +65,9 @@ enum ScoreFiles {
         var errorDescription: String? {
             switch self {
             case .noScore:
-                return "这一首没有谱子（只有 YuE2 出的才带谱子）"
+                return i18n("这一首没有谱子（只有 YuE2 出的才带谱子）")
             case .convertFailed(let why):
-                return "谱子转换失败：\(why)"
+                return i18n("谱子转换失败：%@", String(describing: (why)))
             }
         }
     }
@@ -91,8 +91,8 @@ enum ScoreFiles {
         //   **但旧文件夹里已经有他导出去的谱子** —— 新目录还没建、旧的存在时，
         //   就继续用旧的那个：**他找得到自己的谱子**比"名字一致"重要。
         //   （哪天他自己把那个文件夹改成新名字，这里就自动切过去。）
-        let renamed = docs.appendingPathComponent("My Songwriter 谱子")
-        let legacy = docs.appendingPathComponent("Composer Step 谱子")
+        let renamed = docs.appendingPathComponent(i18n("My Songwriter 谱子"))
+        let legacy = docs.appendingPathComponent(i18n("Composer Step 谱子"))
         if !FileManager.default.fileExists(atPath: renamed.path),
            FileManager.default.fileExists(atPath: legacy.path) {
             return legacy
@@ -122,7 +122,7 @@ enum ScoreFiles {
             return shorten(file.path)
         }
         // 名字现取 —— 旧文件夹还在用的那阵子，这里也要说旧名字（不然他照着找会扑空）。
-        return "「文稿 / \(folder.lastPathComponent)」"
+        return i18n("「文稿 / %@」", String(describing: (folder.lastPathComponent)))
     }
 
     private static func shorten(_ path: String) -> String {
@@ -151,7 +151,7 @@ enum ScoreFiles {
     static func convert(_ file: URL, to format: ScoreFormat, raw: Bool = false) throws -> URL {
         let tool = converter
         guard FileManager.default.isExecutableFile(atPath: tool.path) else {
-            throw Failure.convertFailed("找不到转换器（\(tool.path)）")
+            throw Failure.convertFailed(i18n("找不到转换器（%@）", String(describing: (tool.path))))
         }
         let process = Process()
         process.executableURL = tool
@@ -185,7 +185,7 @@ enum ScoreFiles {
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
             let tail = lines.suffix(3).joined(separator: "\n")
-            throw Failure.convertFailed(tail.isEmpty ? "退出码 \(process.terminationStatus)" : tail)
+            throw Failure.convertFailed(tail.isEmpty ? i18n("退出码 %@", String(describing: (process.terminationStatus))) : tail)
         }
         return produced
     }
@@ -213,7 +213,7 @@ enum ScoreFiles {
     /// `tool` 由调用方在主线程算好传进来（`converter` 那边要问项目根，是主线程的活）。
     nonisolated static func runMIDI2XML(_ file: URL, tool: URL) throws -> URL {
         guard FileManager.default.isExecutableFile(atPath: tool.path) else {
-            throw Failure.convertFailed("找不到转换器（\(tool.path)）")
+            throw Failure.convertFailed(i18n("找不到转换器（%@）", String(describing: (tool.path))))
         }
         let process = Process()
         process.executableURL = tool
@@ -233,7 +233,7 @@ enum ScoreFiles {
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
             let tail = lines.suffix(3).joined(separator: "\n")
-            throw Failure.convertFailed(tail.isEmpty ? "退出码 \(process.terminationStatus)" : tail)
+            throw Failure.convertFailed(tail.isEmpty ? i18n("退出码 %@", String(describing: (process.terminationStatus))) : tail)
         }
         return produced
     }
@@ -357,9 +357,9 @@ enum ScoreFiles {
 
         let sourceName = (want == .abc) ? "ABC" : "MusicXML"
         let button = (target == .xml) ? "ABC → MusicXML" : "MusicXML → ABC"
-        return "这个文件夹里没有 \(sourceName) 文件。"
-            + "要转的是另一种格式的话，用「\(button)」那个按钮；"
-            + "也可以走「文件 → 导入谱子…」，方向它自己认。"
+        return i18n("这个文件夹里没有 %@ 文件。", String(describing: (sourceName)))
+            + i18n("要转的是另一种格式的话，用「%@」那个按钮；", String(describing: (button)))
+            + i18n("也可以走「文件 → 导入谱子…」，方向它自己认。")
     }
 
     // MARK: 把歌词贴进谱面
@@ -430,7 +430,7 @@ enum ScoreFiles {
         guard FileManager.default.fileExists(atPath: alternate.path) else { throw Failure.noScore }
         try convert(alternate, to: format, raw: (item.request.engine == "acemusic"))
         guard FileManager.default.fileExists(atPath: wanted.path) else {
-            throw Failure.convertFailed("转完没看到 \(wanted.lastPathComponent)")
+            throw Failure.convertFailed(i18n("转完没看到 %@", String(describing: (wanted.lastPathComponent))))
         }
         return wanted
     }
@@ -463,7 +463,7 @@ enum ScoreFiles {
         try? ensureFolder()
 
         let panel = NSSavePanel()
-        panel.title = "导出谱子（\(format.label)）"
+        panel.title = i18n("导出谱子（%@）", String(describing: (format.label)))
         panel.message = format.humanName
         panel.nameFieldStringValue = "\(fileStem(for: item)).\(format.ext)"
         panel.directoryURL = folder
@@ -526,8 +526,8 @@ enum ScoreFiles {
     /// 挑一份谱子文件（XML / abc / MIDI）。
     static func pickFile() -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "选一份谱子"
-        panel.message = "MusicXML（Dorico 导出的）或 abc 都行；MIDI 也行（实验：会先转成 MusicXML）"
+        panel.title = i18n("选一份谱子")
+        panel.message = i18n("MusicXML（Dorico 导出的）或 abc 都行；MIDI 也行（实验：会先转成 MusicXML）")
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         var types: [UTType] = []
@@ -558,20 +558,20 @@ enum ScoreFiles {
     ///   「**尤其是开空项目写新歌的时候**」。
     static func askWhatToDo(fileName: String, targetTitle: String?) -> ImportAction {
         let alert = NSAlert()
-        alert.messageText = "这份谱子怎么用？"
+        alert.messageText = i18n("这份谱子怎么用？")
         if let targetTitle {
             alert.informativeText = "\(fileName)\n\n"
-                + "· **按它重唱**：用「\(targetTitle)」的词和风格，照这份谱子再出一首\n"
-                + "· **只转格式**：转成另一种格式，放进「\(targetTitle)」的文件夹"
-            alert.addButton(withTitle: "按这份谱子重唱")
+                + i18n("· **按它重唱**：用「%@」的词和风格，照这份谱子再出一首\n", String(describing: (targetTitle)))
+                + i18n("· **只转格式**：转成另一种格式，放进「%@」的文件夹", String(describing: (targetTitle)))
+            alert.addButton(withTitle: i18n("按这份谱子重唱"))
         } else {
             alert.informativeText = "\(fileName)\n\n"
-                + "· **照它写一首新歌**：把谱子里的拍号、调号、歌词读出来，按它唱\n"
-                + "· **只转格式**：转成另一种格式，放在原文件旁边"
-            alert.addButton(withTitle: "照这份谱子写新歌")
+                + i18n("· **照它写一首新歌**：把谱子里的拍号、调号、歌词读出来，按它唱\n")
+                + i18n("· **只转格式**：转成另一种格式，放在原文件旁边")
+            alert.addButton(withTitle: i18n("照这份谱子写新歌"))
         }
-        alert.addButton(withTitle: "只转格式")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: i18n("只转格式"))
+        alert.addButton(withTitle: i18n("取消"))
         switch alert.runModal() {
         case .alertFirstButtonReturn:  return .resing
         case .alertSecondButtonReturn: return .convertOnly
@@ -595,11 +595,11 @@ extension AppViewModel {
             sendToScoreStudio()
             return
         }
-        studioMessage = "MIR Studio 打开了；这边没有谱，可以在里面导入 MusicXML。"
+        studioMessage = i18n("MIR Studio 打开了；这边没有谱，可以在里面导入 MusicXML。")
         ScoreStudioClient.shared.open { [weak self] result in
             guard let self else { return }
             if case .failure(let error) = result {
-                self.studioMessage = "打不开 MIR Studio：\(error.localizedDescription)"
+                self.studioMessage = i18n("打不开 MIR Studio：%@", String(describing: (error.localizedDescription)))
             }
         }
     }
@@ -653,10 +653,10 @@ extension AppViewModel {
     /// 取谱顺序：面板里改过的 ABC → 选中那首输出目录里的 .abc。
     func sendToScoreStudio() {
         guard let text = studioABC(), !text.isEmpty else {
-            studioMessage = "先选一首有谱子的，或导入一份 MusicXML"
+            studioMessage = i18n("先选一首有谱子的，或导入一份 MusicXML")
             return
         }
-        studioMessage = "正在送到 MIR Studio…"
+        studioMessage = i18n("正在送到 MIR Studio…")
         ScoreStudioClient.shared.send(
             abc: text,
             style: form.prompt,
@@ -668,9 +668,9 @@ extension AppViewModel {
             guard let self else { return }
             switch result {
             case .success:
-                self.studioMessage = "已送到 MIR Studio；改完点「重新唱」，会回到这里开一轮新的生成"
+                self.studioMessage = i18n("已送到 MIR Studio；改完点「重新唱」，会回到这里开一轮新的生成")
             case .failure(let error):
-                self.studioMessage = "送不过去：\(error.localizedDescription)"
+                self.studioMessage = i18n("送不过去：%@", String(describing: (error.localizedDescription)))
             }
         }
     }
@@ -691,18 +691,18 @@ extension AppViewModel {
     ///（用户 2026-10-12 选的「两个都要」）。
     func exportScore(as format: ScoreFormat) {
         guard let item = selectedItem else {
-            exportMessage = "先在左边选一首"
+            exportMessage = i18n("先在左边选一首")
             return
         }
         let askWhere = NSEvent.modifierFlags.contains(.option)
         do {
             if askWhere {
                 guard let url = try ScoreFiles.exportWithPanel(item, as: format) else { return }
-                exportMessage = "谱子已存到 \(ScoreFiles.humanLocation(of: url))"
+                exportMessage = i18n("谱子已存到 %@", String(describing: (ScoreFiles.humanLocation(of: url))))
                     + attachNote(item: item, url: url, format: format)
             } else {
                 let url = try ScoreFiles.export(item, as: format)
-                exportMessage = "谱子已存到 \(ScoreFiles.humanLocation())"
+                exportMessage = i18n("谱子已存到 %@", String(describing: (ScoreFiles.humanLocation())))
                     + attachNote(item: item, url: url, format: format)
             }
         } catch {
@@ -722,18 +722,18 @@ extension AppViewModel {
         let done = ScoreFiles.attachLyrics(to: url,
                                            lyrics: item.request.lyrics,
                                            abc: base.appendingPathExtension("abc"))
-        return done ? " —— 歌词已贴进谱面" : ""
+        return done ? i18n(" —— 歌词已贴进谱面") : ""
     }
 
     /// 「载入一首…」：从写过的曲子里挑一首，把参数填回表单。
     func presentLoadPicker() {
         guard !items.isEmpty else {
-            exportMessage = "还没写过曲子 —— 先按「生成」出一首"
+            exportMessage = i18n("还没写过曲子 —— 先按「生成」出一首")
             return
         }
         let alert = NSAlert()
-        alert.messageText = "载入哪一首？"
-        alert.informativeText = "把它的参数填回右边，照着改一版。"
+        alert.messageText = i18n("载入哪一首？")
+        alert.informativeText = i18n("把它的参数填回右边，照着改一版。")
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 25),
                                   pullsDown: false)
         let formatter = DateFormatter()
@@ -745,8 +745,8 @@ extension AppViewModel {
             popup.selectItem(at: index)
         }
         alert.accessoryView = popup
-        alert.addButton(withTitle: "载入")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: i18n("载入"))
+        alert.addButton(withTitle: i18n("取消"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let index = popup.indexOfSelectedItem
         guard items.indices.contains(index) else { return }
@@ -787,14 +787,14 @@ extension AppViewModel {
     func convertMIDIToScore(_ file: URL) {
         let tool = ScoreFiles.converter.deletingLastPathComponent()
             .appendingPathComponent("midi2xml")
-        exportMessage = "MIDI 转 MusicXML（实验）…谱子大时要几十秒，别急"
+        exportMessage = i18n("MIDI 转 MusicXML（实验）…谱子大时要几十秒，别急")
         Task {
             do {
                 let xml = try await Task.detached(priority: .userInitiated) {
                     try ScoreFiles.runMIDI2XML(file, tool: tool)
                 }.value
                 await MainActor.run {
-                    exportMessage = "转好了：\(xml.lastPathComponent)（实验功能，和 MIDI 放在同一个文件夹）"
+                    exportMessage = i18n("转好了：%@（实验功能，和 MIDI 放在同一个文件夹）", String(describing: (xml.lastPathComponent)))
                 }
             } catch {
                 await MainActor.run { exportMessage = error.localizedDescription }
@@ -815,10 +815,10 @@ extension AppViewModel {
     /// 两个方向各一个按钮，`target` 是**要转成**的格式。
     func convertScoreFile(to target: ScoreFormat) {
         let panel = NSOpenPanel()
-        panel.title = (target == .xml) ? "挑一个 ABC 文件" : "挑一个 MusicXML 文件"
+        panel.title = (target == .xml) ? i18n("挑一个 ABC 文件") : i18n("挑一个 MusicXML 文件")
         panel.message = (target == .xml)
-            ? "要转成 MusicXML —— 现在挑那份 ABC"
-            : "要转成 ABC —— 现在挑那份 MusicXML（Dorico 导出的分谱，名字中间那段是声部）"
+            ? i18n("要转成 MusicXML —— 现在挑那份 ABC")
+            : i18n("要转成 ABC —— 现在挑那份 MusicXML（Dorico 导出的分谱，名字中间那段是声部）")
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         // 只让他看到该看的那种：转成 XML 就只挑 abc，反之亦然
@@ -892,8 +892,8 @@ extension AppViewModel {
             return URL(fileURLWithPath: forced)
         }
         let panel = NSSavePanel()
-        panel.title = "转出来的 \(target.label) 放哪儿？"
-        panel.message = "默认跟原文件放在一起（名字一样，只换后缀）。想放别处，现在挑。"
+        panel.title = i18n("转出来的 %@ 放哪儿？", String(describing: (target.label)))
+        panel.message = i18n("默认跟原文件放在一起（名字一样，只换后缀）。想放别处，现在挑。")
         panel.nameFieldStringValue = proposed.lastPathComponent
         panel.directoryURL = lastConvertFolder ?? proposed.deletingLastPathComponent()
         if let type = UTType(filenameExtension: target.ext) {
@@ -934,11 +934,11 @@ extension AppViewModel {
         if inPlace, !placeAlreadyConfirmed, !autoYes,
            FileManager.default.fileExists(atPath: produced.path) {
             let alert = NSAlert()
-            alert.messageText = "会覆盖原来那份 \(target.label)"
-            alert.informativeText = "\(produced.lastPathComponent) 已经在了。"
-                + "\n如果那是你改过的，先按「取消」，把它挪个地方再转。"
-            alert.addButton(withTitle: "覆盖它")
-            alert.addButton(withTitle: "取消")
+            alert.messageText = i18n("会覆盖原来那份 %@", String(describing: (target.label)))
+            alert.informativeText = i18n("%@ 已经在了。", String(describing: (produced.lastPathComponent)))
+                + i18n("\n如果那是你改过的，先按「取消」，把它挪个地方再转。")
+            alert.addButton(withTitle: i18n("覆盖它"))
+            alert.addButton(withTitle: i18n("取消"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
 
@@ -950,7 +950,7 @@ extension AppViewModel {
             if !inPlace {
                 out = try ScoreFiles.place(out, at: final)
             }
-            exportMessage = "转好了：\(out.lastPathComponent)\(whereText(out, source: file))" + note
+            exportMessage = i18n("转好了：%@%@", String(describing: (out.lastPathComponent)), String(describing: (whereText(out, source: file)))) + note
         } catch {
             exportMessage = error.localizedDescription
             // ★ **失败了必须让他看见。**
@@ -959,10 +959,10 @@ extension AppViewModel {
             // 于是界面表现成"点了按钮没反应"，他只能自己猜（还猜到"命名太长"上去）。
             // 成功时照旧只放底部那行字（不打扰）；**只在失败时**弹一次。
             let alert = NSAlert()
-            alert.messageText = "没能转出来"
+            alert.messageText = i18n("没能转出来")
             alert.informativeText = error.localizedDescription
-                + "\n\n原文件一个字节都没动。这一段可以直接发给我。"
-            alert.addButton(withTitle: "知道了")
+                + i18n("\n\n原文件一个字节都没动。这一段可以直接发给我。")
+            alert.addButton(withTitle: i18n("知道了"))
             alert.runModal()
         }
     }
@@ -971,8 +971,8 @@ extension AppViewModel {
     private func whereText(_ out: URL, source: URL) -> String {
         let here = source.deletingLastPathComponent().standardizedFileURL
         let there = out.deletingLastPathComponent().standardizedFileURL
-        if here == there { return "（跟原文件在同一个文件夹）" }
-        return "（放在「\(out.deletingLastPathComponent().lastPathComponent)」里）"
+        if here == there { return i18n("（跟原文件在同一个文件夹）") }
+        return i18n("（放在「%@」里）", String(describing: (out.deletingLastPathComponent().lastPathComponent)))
     }
 
     /// 转成 MusicXML 时，**顺手把歌词贴进转出来的那一份**（用户 2026-10-12 提的）。
@@ -987,7 +987,7 @@ extension AppViewModel {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let lyrics = obj["lyrics"] as? String else { return "" }
         let done = ScoreFiles.attachLyrics(to: out, lyrics: lyrics, abc: file)
-        return done ? " —— 歌词也贴进谱面了" : ""
+        return done ? i18n(" —— 歌词也贴进谱面了") : ""
     }
 
     /// 照这份谱子重唱一首：**只把谱子换成导进来的这份**，词与风格用框里现在这份。
@@ -1035,20 +1035,20 @@ extension AppViewModel {
             if reading.hasLyrics {
                 applyLyricsFromScore(reading, source: file)
             } else {
-                exportMessage = "照这份谱子唱 · 谱子里没带词（\(reading.summary)），"
-                    + "用的还是框里这份"
-                scoreLyricsNote = "这份谱子没带词，用的是你框里这份"
+                exportMessage = i18n("照这份谱子唱 · 谱子里没带词（%@），", String(describing: (reading.summary)))
+                    + i18n("用的还是框里这份")
+                scoreLyricsNote = i18n("这份谱子没带词，用的是你框里这份")
             }
         } else {
-            exportMessage = "照这份谱子唱（用歌词框里现在这份词）"
-            scoreLyricsNote = "这份谱子读不出歌词，用的是你框里这份"
+            exportMessage = i18n("照这份谱子唱（用歌词框里现在这份词）")
+            scoreLyricsNote = i18n("这份谱子读不出歌词，用的是你框里这份")
         }
 
         // 空项目：**到这儿就停**。谱子备好了、词填上了、信息也摆出来了 ——
         // 按不按「生成」是他的事，不在导入那一刻替他开跑。
         // （上面那些提示会被这一句盖掉没关系：详细信息在谱子那张卡上。）
         guard selectedItem != nil else {
-            exportMessage = "谱子读好了，就摆在上面 —— 按「按这份谱生成」就照它唱"
+            exportMessage = i18n("谱子读好了，就摆在上面 —— 按「按这份谱生成」就照它唱")
             return
         }
         generate()
@@ -1074,37 +1074,37 @@ extension AppViewModel {
         if let forced = ProcessInfo.processInfo.environment["CS_SCORE_LYRICS"],
            !forced.isEmpty {
             if forced == "keep" {
-                exportMessage = "照这份谱子重唱 · 谱子里的词没要（\(reading.summary)）"
-                scoreLyricsNote = "这次用的是你框里那份词（谱子只管音）"
+                exportMessage = i18n("照这份谱子重唱 · 谱子里的词没要（%@）", String(describing: (reading.summary)))
+                scoreLyricsNote = i18n("这次用的是你框里那份词（谱子只管音）")
             } else {
                 form.lyrics = reading.lyricText
-                exportMessage = "照这份谱子重唱 · 谱子里的词已填进歌词框（\(reading.summary)）"
-                scoreLyricsNote = "谱子里的 \(reading.lyricCount) 个字已经填进下面的歌词框"
+                exportMessage = i18n("照这份谱子重唱 · 谱子里的词已填进歌词框（%@）", String(describing: (reading.summary)))
+                scoreLyricsNote = i18n("谱子里的 %@ 个字已经填进下面的歌词框", String(describing: (reading.lyricCount)))
             }
             return
         }
 
         if boxEmpty {
             form.lyrics = reading.lyricText
-            exportMessage = "照这份谱子重唱 · 谱子里带着词，已填进歌词框（\(reading.summary)）"
-            scoreLyricsNote = "谱子里的 \(reading.lyricCount) 个字已经填进下面的歌词框"
+            exportMessage = i18n("照这份谱子重唱 · 谱子里带着词，已填进歌词框（%@）", String(describing: (reading.summary)))
+            scoreLyricsNote = i18n("谱子里的 %@ 个字已经填进下面的歌词框", String(describing: (reading.lyricCount)))
             return
         }
 
         let alert = NSAlert()
-        alert.messageText = "这份谱子里带着歌词"
-        alert.informativeText = "\(source.lastPathComponent) 里有 \(reading.lyricCount) 个字。\n\n"
-            + "· **用谱子里的词**：歌词框现在这份会被换掉\n"
-            + "· **用框里的词**：谱子只管音，词还是现在这份"
-        alert.addButton(withTitle: "用谱子里的词")
-        alert.addButton(withTitle: "用框里这份词")
+        alert.messageText = i18n("这份谱子里带着歌词")
+        alert.informativeText = i18n("%@ 里有 %@ 个字。\n\n", String(describing: (source.lastPathComponent)), String(describing: (reading.lyricCount)))
+            + i18n("· **用谱子里的词**：歌词框现在这份会被换掉\n")
+            + i18n("· **用框里的词**：谱子只管音，词还是现在这份")
+        alert.addButton(withTitle: i18n("用谱子里的词"))
+        alert.addButton(withTitle: i18n("用框里这份词"))
         if alert.runModal() == .alertFirstButtonReturn {
             form.lyrics = reading.lyricText
-            exportMessage = "照这份谱子重唱 · 词换成谱子里的了（\(reading.summary)）"
-            scoreLyricsNote = "词换成谱子里的了（\(reading.lyricCount) 个字）"
+            exportMessage = i18n("照这份谱子重唱 · 词换成谱子里的了（%@）", String(describing: (reading.summary)))
+            scoreLyricsNote = i18n("词换成谱子里的了（%@ 个字）", String(describing: (reading.lyricCount)))
         } else {
-            exportMessage = "照这份谱子重唱 · 用的还是框里这份词（\(reading.summary)）"
-            scoreLyricsNote = "这次用的是你框里那份词（谱子只管音）"
+            exportMessage = i18n("照这份谱子重唱 · 用的还是框里这份词（%@）", String(describing: (reading.summary)))
+            scoreLyricsNote = i18n("这次用的是你框里那份词（谱子只管音）")
         }
     }
 }

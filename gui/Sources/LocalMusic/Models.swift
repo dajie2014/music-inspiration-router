@@ -8,6 +8,9 @@ struct GenerationRequest: Codable, Equatable {
     var lyrics: String = "[Instrumental]"
     var mode: String = "generate"          // generate | repaint | reference
     var duration: Double = 60
+    /// ACE Music Flash：时长交给模型定（2026-12-20 用户要）—— true = 生成 / 先出谱子时
+    /// 不把 duration 发给引擎，让 plan 阶段按提示词和 plan 自己定。别的引擎忽略它。
+    var durationAuto: Bool = false
     var bpm: Int? = nil
     var keyscale: String = ""
     var steps: Int = 8
@@ -79,8 +82,19 @@ struct GenerationRequest: Codable, Equatable {
     ///（2026-10-12 用户提的：YuE2 能先出乐谱、再出歌）。
     var planOnly: Bool = false
 
+    /// ACE Music Flash 的「plan」（2026-12-20）：预览之后，方案里这些字段可以改，
+    /// 改完跟生成请求一起送进 ace_music_adapter.sh（引擎的 plan_caption 等）。
+    /// bpm / keyscale / language 早就有（原先 ACE-Step 用），ACE Music 现在也认。
+    /// 空着 / 没预览过 = 不送，照旧由模型自己定。
+    var planCaption: String = ""
+    /// 勾上：后面的谱和歌也用方案描述（替换原来的提示词）→ 引擎的 plan_caption_prompt。
+    var planCaptionPrompt: Bool = false
+    /// 拍号（引擎的 timesignature；"4" 或 "4/4" 都收，adapter 只取分子）。
+    var timeSignature: String = ""
+
     enum CodingKeys: String, CodingKey {
         case prompt, lyrics, mode, duration, bpm, keyscale, steps, seed, thinking, language
+        case durationAuto = "duration_auto"
         case title, engine
         case refAudio = "ref_audio"
         case srcAudio = "src_audio"
@@ -93,6 +107,9 @@ struct GenerationRequest: Codable, Equatable {
         case scoreOctaves = "score_octaves"
         case contractABC = "contract_abc"
         case planOnly = "plan_only"
+        case planCaption = "plan_caption"
+        case planCaptionPrompt = "plan_caption_prompt"
+        case timeSignature = "timesignature"
         case loraPath = "lora_path"
         case loraScale = "lora_scale"
     }
@@ -111,6 +128,7 @@ extension GenerationRequest {
         lyrics = try c.decodeIfPresent(String.self, forKey: .lyrics) ?? "[Instrumental]"
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "generate"
         duration = try c.decodeIfPresent(Double.self, forKey: .duration) ?? 60
+        durationAuto = try c.decodeIfPresent(Bool.self, forKey: .durationAuto) ?? false
         bpm = try c.decodeIfPresent(Int.self, forKey: .bpm)
         keyscale = try c.decodeIfPresent(String.self, forKey: .keyscale) ?? ""
         steps = try c.decodeIfPresent(Int.self, forKey: .steps) ?? 8
@@ -130,6 +148,9 @@ extension GenerationRequest {
         scoreOctaves = try c.decodeIfPresent(Int.self, forKey: .scoreOctaves) ?? 0
         contractABC = try c.decodeIfPresent(String.self, forKey: .contractABC) ?? ""
         planOnly = try c.decodeIfPresent(Bool.self, forKey: .planOnly) ?? false
+        planCaption = try c.decodeIfPresent(String.self, forKey: .planCaption) ?? ""
+        planCaptionPrompt = try c.decodeIfPresent(Bool.self, forKey: .planCaptionPrompt) ?? false
+        timeSignature = try c.decodeIfPresent(String.self, forKey: .timeSignature) ?? ""
         loraPath = try c.decodeIfPresent(String.self, forKey: .loraPath) ?? ""
         loraScale = try c.decodeIfPresent(Double.self, forKey: .loraScale) ?? 1.0
     }
@@ -187,21 +208,21 @@ enum EngineKind: String, CaseIterable, Identifiable {
     /// 下拉里那行字要能一眼看出区别，所以带上「出什么」。
     var label: String {
         switch self {
-        case .aceStep:    return "ACE-Step · 一首带人声的歌"
-        case .yue2:       return "YuE2 · 一首带人声的歌 + 谱子"
-        case .stableAudio: return "Stable Audio Medium · 配乐/氛围，不唱词"
-        case .heartMuLa:  return "HeartMuLa · 一首带人声的歌（无谱）"
-        case .aceMusic:   return "ACE Music · 一首带人声的歌 + 谱子（先写谱再唱）"
+        case .aceStep:    return i18n("ACE-Step · 一首带人声的歌")
+        case .yue2:       return i18n("YuE2 · 一首带人声的歌 + 谱子")
+        case .stableAudio: return i18n("Stable Audio Medium · 配乐/氛围，不唱词")
+        case .heartMuLa:  return i18n("HeartMuLa · 一首带人声的歌（无谱）")
+        case .aceMusic:   return i18n("ACE Music · 一首带人声的歌 + 谱子（先写谱再唱）")
         }
     }
 
     var hint: String {
         switch self {
-        case .aceStep:    return "本机 8 步出歌：90 秒的歌约 30 秒出。风格、时长、BPM、调号都能控。"
-        case .yue2:       return "会唱出来，还给一份能拿去 Dorico 改的谱子。没插电源不给跑。"
-        case .stableAudio: return "几十秒出一段配乐，最长六分多钟。只出音乐，不唱词，也没有谱子。"
-        case .heartMuLa:  return "旋律稳、人声干净，但它风格只认英文标签，伴奏是草稿。一首约四分钟。"
-        case .aceMusic:   return "本机整首出歌：会唱词，还给一份带和弦的谱子。描述写英文最稳；90 秒的歌约 1 分半。"
+        case .aceStep:    return i18n("本机 8 步出歌：90 秒的歌约 30 秒出。风格、时长、BPM、调号都能控。")
+        case .yue2:       return i18n("会唱出来，还给一份能拿去 Dorico 改的谱子。没插电源不给跑。")
+        case .stableAudio: return i18n("几十秒出一段配乐，最长六分多钟。只出音乐，不唱词，也没有谱子。")
+        case .heartMuLa:  return i18n("旋律稳、人声干净，但它风格只认英文标签，伴奏是草稿。一首约四分钟。")
+        case .aceMusic:   return i18n("本机整首出歌：会唱词，还给一份带和弦的谱子。描述写英文最稳；90 秒的歌约 1 分半。")
         }
     }
 
@@ -252,9 +273,9 @@ struct Yue2Tier: Identifiable, Hashable {
     let steps: Int
     let detail: String
 
-    static let fast = Yue2Tier(id: 8, name: "快", steps: 8, detail: "四分半出一首")
-    static let standard = Yue2Tier(id: 32, name: "标准", steps: 32, detail: "十分钟，更细")
-    static let all: [Yue2Tier] = [.fast, .standard]
+    static var fast: Yue2Tier { Yue2Tier(id: 8, name: i18n("快"), steps: 8, detail: i18n("四分半出一首")) }
+    static var standard: Yue2Tier { Yue2Tier(id: 32, name: i18n("标准"), steps: 32, detail: i18n("十分钟，更细")) }
+    static var all: [Yue2Tier] { [fast, standard] }
 }
 
 /// 导出的两种格式。脚本按扩展名决定怎么转，界面只负责给路径。
@@ -264,7 +285,7 @@ enum ExportFormat: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
     var ext: String { self == .mp3 ? "mp3" : "wav" }
-    var detail: String { self == .mp3 ? "320 kbps，体积小，便于分享" : "原始无损，和生成结果一模一样" }
+    var detail: String { self == .mp3 ? i18n("320 kbps，体积小，便于分享") : i18n("原始无损，和生成结果一模一样") }
 }
 
 /// 生成模式。Repaint 会重写旋律；丰富织体建议用参考音频 + 生成模式。
@@ -283,9 +304,9 @@ enum GenerationMode: String, CaseIterable, Identifiable {
     }
     var hint: String {
         switch self {
-        case .generate: return "整首新写。词曲都按你填的来。"
-        case .repaint: return "只重画其中一段，需要选源音频和时间范围。"
-        case .reference: return "按参考音频的织体与音色来写，风格跟着它走。"
+        case .generate: return i18n("整首新写。词曲都按你填的来。")
+        case .repaint: return i18n("只重画其中一段，需要选源音频和时间范围。")
+        case .reference: return i18n("按参考音频的织体与音色来写，风格跟着它走。")
         }
     }
 }
@@ -369,7 +390,7 @@ struct GenerationItem: Identifiable, Equatable {
         let folder = out.deletingLastPathComponent()
         let sameName = out.deletingPathExtension().appendingPathExtension("mid")
         if FileManager.default.fileExists(atPath: sameName.path) { return sameName }
-        let split = folder.appendingPathComponent("拆轨.mid")
+        let split = folder.appendingPathComponent(i18n("拆轨.mid"))
         if FileManager.default.fileExists(atPath: split.path) { return split }
         if let all = try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: nil) {

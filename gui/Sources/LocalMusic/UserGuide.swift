@@ -31,7 +31,7 @@ enum UserGuide {
     ///
     /// 在**本程序自己的**帮助菜单里，不必再重复程序名：菜单标题已经写着
     /// 「帮助」了。写成「Composer Step 使用手册」反倒像别人的文档。
-    static let menuTitle = "使用手册"
+    static var menuTitle: String { i18n("使用手册") }
 
     /// 打开手册；找不到就把话说清楚。
     static func open() {
@@ -41,10 +41,10 @@ enum UserGuide {
             return
         }
         let alert = NSAlert()
-        alert.messageText = "这个构建没有附带《\(menuTitle)》"
-        alert.informativeText = "在项目根目录跑 Tools/update_doc.sh 生成它，"
-            + "然后重新跑 gui/build.sh。"
-        alert.addButton(withTitle: "好")
+        alert.messageText = i18n("这个构建没有附带《%@》", String(describing: (menuTitle)))
+        alert.informativeText = i18n("在项目根目录跑 Tools/update_doc.sh 生成它，")
+            + i18n("然后重新跑 gui/build.sh。")
+        alert.addButton(withTitle: i18n("好"))
         alert.runModal()
     }
 }

@@ -28,51 +28,51 @@ struct MuScriptorInstrument: Identifiable, Hashable {
 enum MuScriptorInstrumentCatalog {
 
     /// 分组顺序 —— 跟 GM 音色表的顺序大体一致，找起来顺手。
-    static let groups = ["键盘", "吉他贝斯", "弦乐", "铜管", "木管", "打击", "合成与其它"]
+    static var groups: [String] { [i18n("键盘"), i18n("吉他贝斯"), i18n("弦乐"), i18n("铜管"), i18n("木管"), i18n("打击"), i18n("合成与其它")] }
 
-    static let all: [MuScriptorInstrument] = [
-        .init(key: "acoustic_piano", chinese: "原声钢琴", group: "键盘"),
-        .init(key: "electric_piano", chinese: "电钢琴", group: "键盘"),
-        .init(key: "chromatic_percussion", chinese: "钟琴类（钢片琴、马林巴）", group: "键盘"),
-        .init(key: "organ", chinese: "风琴", group: "键盘"),
+    static var all: [MuScriptorInstrument] { [
+        .init(key: "acoustic_piano", chinese: i18n("原声钢琴"), group: i18n("键盘")),
+        .init(key: "electric_piano", chinese: i18n("电钢琴"), group: i18n("键盘")),
+        .init(key: "chromatic_percussion", chinese: i18n("钟琴类（钢片琴、马林巴）"), group: i18n("键盘")),
+        .init(key: "organ", chinese: i18n("风琴"), group: i18n("键盘")),
 
-        .init(key: "acoustic_guitar", chinese: "原声吉他", group: "吉他贝斯"),
-        .init(key: "clean_electric_guitar", chinese: "清音电吉他", group: "吉他贝斯"),
-        .init(key: "distorted_electric_guitar", chinese: "失真吉他", group: "吉他贝斯"),
-        .init(key: "acoustic_bass", chinese: "原声贝斯", group: "吉他贝斯"),
-        .init(key: "electric_bass", chinese: "电贝斯", group: "吉他贝斯"),
+        .init(key: "acoustic_guitar", chinese: i18n("原声吉他"), group: i18n("吉他贝斯")),
+        .init(key: "clean_electric_guitar", chinese: i18n("清音电吉他"), group: i18n("吉他贝斯")),
+        .init(key: "distorted_electric_guitar", chinese: i18n("失真吉他"), group: i18n("吉他贝斯")),
+        .init(key: "acoustic_bass", chinese: i18n("原声贝斯"), group: i18n("吉他贝斯")),
+        .init(key: "electric_bass", chinese: i18n("电贝斯"), group: i18n("吉他贝斯")),
 
-        .init(key: "violin", chinese: "小提琴", group: "弦乐"),
-        .init(key: "viola", chinese: "中提琴", group: "弦乐"),
-        .init(key: "cello", chinese: "大提琴", group: "弦乐"),
-        .init(key: "contrabass", chinese: "低音提琴", group: "弦乐"),
-        .init(key: "orchestral_harp", chinese: "竖琴", group: "弦乐"),
-        .init(key: "string_ensemble", chinese: "弦乐组", group: "弦乐"),
+        .init(key: "violin", chinese: i18n("小提琴"), group: i18n("弦乐")),
+        .init(key: "viola", chinese: i18n("中提琴"), group: i18n("弦乐")),
+        .init(key: "cello", chinese: i18n("大提琴"), group: i18n("弦乐")),
+        .init(key: "contrabass", chinese: i18n("低音提琴"), group: i18n("弦乐")),
+        .init(key: "orchestral_harp", chinese: i18n("竖琴"), group: i18n("弦乐")),
+        .init(key: "string_ensemble", chinese: i18n("弦乐组"), group: i18n("弦乐")),
 
-        .init(key: "trumpet", chinese: "小号", group: "铜管"),
-        .init(key: "trombone", chinese: "长号", group: "铜管"),
-        .init(key: "tuba", chinese: "大号", group: "铜管"),
-        .init(key: "french_horn", chinese: "圆号", group: "铜管"),
-        .init(key: "brass_section", chinese: "铜管组", group: "铜管"),
+        .init(key: "trumpet", chinese: i18n("小号"), group: i18n("铜管")),
+        .init(key: "trombone", chinese: i18n("长号"), group: i18n("铜管")),
+        .init(key: "tuba", chinese: i18n("大号"), group: i18n("铜管")),
+        .init(key: "french_horn", chinese: i18n("圆号"), group: i18n("铜管")),
+        .init(key: "brass_section", chinese: i18n("铜管组"), group: i18n("铜管")),
 
-        .init(key: "soprano_and_alto_sax", chinese: "高音/中音萨克斯", group: "木管"),
-        .init(key: "tenor_sax", chinese: "次中音萨克斯", group: "木管"),
-        .init(key: "baritone_sax", chinese: "上低音萨克斯", group: "木管"),
-        .init(key: "oboe", chinese: "双簧管", group: "木管"),
-        .init(key: "english_horn", chinese: "英国管", group: "木管"),
-        .init(key: "bassoon", chinese: "大管", group: "木管"),
-        .init(key: "clarinet", chinese: "单簧管", group: "木管"),
-        .init(key: "flutes", chinese: "长笛类（含短笛、竖笛）", group: "木管"),
+        .init(key: "soprano_and_alto_sax", chinese: i18n("高音/中音萨克斯"), group: i18n("木管")),
+        .init(key: "tenor_sax", chinese: i18n("次中音萨克斯"), group: i18n("木管")),
+        .init(key: "baritone_sax", chinese: i18n("上低音萨克斯"), group: i18n("木管")),
+        .init(key: "oboe", chinese: i18n("双簧管"), group: i18n("木管")),
+        .init(key: "english_horn", chinese: i18n("英国管"), group: i18n("木管")),
+        .init(key: "bassoon", chinese: i18n("大管"), group: i18n("木管")),
+        .init(key: "clarinet", chinese: i18n("单簧管"), group: i18n("木管")),
+        .init(key: "flutes", chinese: i18n("长笛类（含短笛、竖笛）"), group: i18n("木管")),
 
-        .init(key: "timpani", chinese: "定音鼓", group: "打击"),
-        .init(key: "drums", chinese: "鼓组", group: "打击"),
+        .init(key: "timpani", chinese: i18n("定音鼓"), group: i18n("打击")),
+        .init(key: "drums", chinese: i18n("鼓组"), group: i18n("打击")),
 
-        .init(key: "voice", chinese: "人声", group: "合成与其它"),
-        .init(key: "synth_lead", chinese: "合成主音", group: "合成与其它"),
-        .init(key: "synth_pad", chinese: "合成铺底", group: "合成与其它"),
-        .init(key: "synth_strings", chinese: "合成弦乐", group: "合成与其它"),
-        .init(key: "orchestra_hit", chinese: "管弦乐重击", group: "合成与其它"),
-    ]
+        .init(key: "voice", chinese: i18n("人声"), group: i18n("合成与其它")),
+        .init(key: "synth_lead", chinese: i18n("合成主音"), group: i18n("合成与其它")),
+        .init(key: "synth_pad", chinese: i18n("合成铺底"), group: i18n("合成与其它")),
+        .init(key: "synth_strings", chinese: i18n("合成弦乐"), group: i18n("合成与其它")),
+        .init(key: "orchestra_hit", chinese: i18n("管弦乐重击"), group: i18n("合成与其它")),
+    ] }
 
     static func instruments(in group: String) -> [MuScriptorInstrument] {
         all.filter { $0.group == group }

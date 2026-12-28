@@ -26,7 +26,7 @@ enum LiveTransfer {
     /// 把一首的产物目录送进 Live。**阻塞**（几秒），调用方放后台线程。
     static func send(folder: URL) -> LiveTransferResult {
         guard FileManager.default.fileExists(atPath: script.path) else {
-            return LiveTransferResult(ok: false, message: "找不到 scripts/push_to_live.py。")
+            return LiveTransferResult(ok: false, message: i18n("找不到 scripts/push_to_live.py。"))
         }
         let result = run("/usr/bin/python3",
                          [script.path, folder.path, "--json"], timeout: 60)
@@ -36,33 +36,33 @@ enum LiveTransfer {
             let tail = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             return LiveTransferResult(
                 ok: false,
-                message: tail.isEmpty ? "送 Live 的脚本没吭声。" : String(tail.suffix(200)))
+                message: tail.isEmpty ? i18n("送 Live 的脚本没吭声。") : String(tail.suffix(200)))
         }
 
         let ok = (object["ok"] as? Bool) ?? false
         guard ok else {
             return LiveTransferResult(ok: false,
-                                      message: (object["error"] as? String) ?? "Live 那边没接住。")
+                                      message: (object["error"] as? String) ?? i18n("Live 那边没接住。"))
         }
         guard let payload = object["result"] as? [String: Any] else {
-            return LiveTransferResult(ok: true, message: "已送进 Live。")
+            return LiveTransferResult(ok: true, message: i18n("已送进 Live。"))
         }
-        let track = (payload["track"] as? String) ?? "AI 草稿"
+        let track = (payload["track"] as? String) ?? i18n("AI 草稿")
         let isArrangement = (payload["destination"] as? String) == "arrangement"
         if let clips = payload["clips"] as? [[String: Any]] {
             if isArrangement {
                 let bar = (clips.first?["bar"] as? Double).map { barText($0) } ?? "1"
                 return LiveTransferResult(
                     ok: true,
-                    message: "已放进编曲视图：「\(track)」轨，从第 \(bar) 小节起，共 \(clips.count) 段。")
+                    message: i18n("已放进编曲视图：「%@」轨，从第 %@ 小节起，共 %@ 段。", String(describing: (track)), String(describing: (bar)), String(describing: (clips.count))))
             }
             return LiveTransferResult(ok: true,
-                                      message: "「\(track)」轨上放了 \(clips.count) 段。")
+                                      message: i18n("「%@」轨上放了 %@ 段。", String(describing: (track)), String(describing: (clips.count))))
         }
         let name = (payload["name"] as? String) ?? ""
         return LiveTransferResult(
             ok: true,
-            message: name.isEmpty ? "「\(track)」轨上放好了。" : "「\(track)」轨上放好了《\(name)》。")
+            message: name.isEmpty ? i18n("「%@」轨上放好了。", String(describing: (track))) : i18n("「%@」轨上放好了《%@》。", String(describing: (track)), String(describing: (name))))
     }
 
     /// 把一份**拆轨 MIDI** 送进 Live —— 每条源轨一条 MIDI 轨（2026-10-25 加的）。
@@ -72,7 +72,7 @@ enum LiveTransfer {
     /// **阻塞**（几千个音符要写一会儿），调用方放后台线程。
     static func sendMIDI(_ midi: URL) -> LiveTransferResult {
         guard FileManager.default.fileExists(atPath: script.path) else {
-            return LiveTransferResult(ok: false, message: "找不到 scripts/push_to_live.py。")
+            return LiveTransferResult(ok: false, message: i18n("找不到 scripts/push_to_live.py。"))
         }
         let result = run("/usr/bin/python3",
                          [script.path, "--midi", midi.path, "--json"], timeout: 120)
@@ -82,11 +82,11 @@ enum LiveTransfer {
             let tail = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             return LiveTransferResult(
                 ok: false,
-                message: tail.isEmpty ? "送 MIDI 的脚本没吭声。" : String(tail.suffix(200)))
+                message: tail.isEmpty ? i18n("送 MIDI 的脚本没吭声。") : String(tail.suffix(200)))
         }
         guard (object["ok"] as? Bool) ?? false else {
             return LiveTransferResult(ok: false,
-                                      message: (object["error"] as? String) ?? "Live 那边没接住。")
+                                      message: (object["error"] as? String) ?? i18n("Live 那边没接住。"))
         }
         let payload = (object["result"] as? [String: Any]) ?? [:]
         let tracks = (payload["tracks"] as? [[String: Any]]) ?? []
@@ -95,7 +95,7 @@ enum LiveTransfer {
         let detail = names.isEmpty ? "" : "（\(names.joined(separator: "、"))）"
         return LiveTransferResult(
             ok: true,
-            message: "已放进编曲视图：从第 \(bar) 小节起，\(names.count) 条 MIDI 轨\(detail)。")
+            message: i18n("已放进编曲视图：从第 %@ 小节起，%@ 条 MIDI 轨%@。", String(describing: (bar)), String(describing: (names.count)), String(describing: (detail))))
     }
 
     /// 小节号按人话打：整数就整数，落在半小节就留两位。

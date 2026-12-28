@@ -31,7 +31,7 @@ enum VersionHistory {
 
     /// 程序当前版本号（构建时从 `CHANGELOG.md` 读出来写进 Info.plist 的）。
     static var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "未知"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? i18n("未知")
     }
 
     // MARK: 正文解析
@@ -153,10 +153,10 @@ final class VersionHistoryWindow {
 
         guard let markdown = VersionHistory.markdown() else {
             let alert = NSAlert()
-            alert.messageText = "这个构建没有附带《版本历史》"
-            alert.informativeText = "在项目根目录跑 gui/build.sh —— "
-                + "它会把 CHANGELOG.md 装进程序里。"
-            alert.addButton(withTitle: "好")
+            alert.messageText = i18n("这个构建没有附带《版本历史》")
+            alert.informativeText = i18n("在项目根目录跑 gui/build.sh —— ")
+                + i18n("它会把 CHANGELOG.md 装进程序里。")
+            alert.addButton(withTitle: i18n("好"))
             alert.runModal()
             return
         }
@@ -167,7 +167,7 @@ final class VersionHistoryWindow {
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false)
-        created.title = "灵感路由 · 版本历史"
+        created.title = i18n("灵感路由 · 版本历史")
         created.contentView = NSHostingView(rootView: VersionHistoryView(blocks: blocks))
         created.minSize = NSSize(width: 460, height: 380)
         // 关掉不销毁 —— 否则再点一次菜单会开到一个已经被释放的窗口上。
@@ -303,14 +303,14 @@ struct VersionHistoryView: View {
             Rectangle().fill(Palette.stroke).frame(height: 1)
 
             HStack(spacing: 7) {
-                Text("当前版本")
+                Text(i18n("当前版本"))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary)
                 Text(VersionHistory.currentVersion)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Palette.accent)
                 Spacer()
-                Text("最新的在最上面")
+                Text(i18n("最新的在最上面"))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary)
             }

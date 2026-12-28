@@ -11,6 +11,9 @@ struct LocalMusicApp: App {
     /// 提到这儿之后，窗口和菜单看的是**同一份**状态，不存在两套。
     @StateObject private var vm = AppViewModel()
 
+    /// 界面语言（11 种，和 ACE MIR 一份名单）。改它 → ContentView 的 .id 变 → 整个界面重画。
+    @StateObject private var lang = LanguageStore.shared
+
     /// ★ **把本程序钉在深色外观上**（2026-10-13 用户报的问题）。
     ///
     /// 他的原话：「**CS 的界面是纯黑的有的时候在框子里写东西的时候也是黑的，
@@ -31,8 +34,9 @@ struct LocalMusicApp: App {
     }
 
     var body: some Scene {
-        Window("灵感路由 · MIR", id: "main") {
+        Window(i18n("灵感路由 · MIR"), id: "main") {
             ContentView(vm: vm)
+                .id(lang.code)
         }
         .windowResizability(.contentMinSize)
         .commands {
@@ -45,7 +49,7 @@ struct LocalMusicApp: App {
             // 换成《版本历史》后，同一个位置能直接读到"多了什么"。
             // 正文与版本号都来自项目根的 `CHANGELOG.md`，见 `VersionHistory.swift`。
             CommandGroup(replacing: .appInfo) {
-                Button("关于 灵感路由（MIR）") { VersionHistoryWindow.shared.open() }
+                Button(i18n("关于 灵感路由（MIR）")) { VersionHistoryWindow.shared.open() }
             }
 
             // ── 帮助菜单 ──
@@ -58,7 +62,7 @@ struct LocalMusicApp: App {
             //   手册随 app 分发（`Contents/Resources/`，`gui/build.sh` 负责装），
             //   打开的逻辑与理由见 `UserGuide.swift`。
             CommandGroup(replacing: .help) {
-                Button("版本历史") { VersionHistoryWindow.shared.open() }
+                Button(i18n("版本历史")) { VersionHistoryWindow.shared.open() }
                     .keyboardShortcut("v", modifiers: [.command, .shift])
                 Button(UserGuide.menuTitle) { UserGuide.open() }
                     .keyboardShortcut("?", modifiers: .command)
@@ -69,9 +73,22 @@ struct LocalMusicApp: App {
             // 用户要的：「在有乐谱的情况下，点进入 studio 就带出那份乐谱」。
             // 有谱 → 走「送到 MIR Studio」那条（谱、词、风格一起过去）；
             // 没谱 → 只把页面打开，让他自己在里面导入 XML。
-            CommandMenu("工作室") {
-                Button("进入 MIR Studio…") { vm.enterScoreStudio() }
+            CommandMenu(i18n("工作室")) {
+                Button(i18n("进入 MIR Studio…")) { vm.enterScoreStudio() }
                     .keyboardShortcut("y", modifiers: [.command, .shift])
+                Divider()
+                Button(i18n("Studio 分轨…")) { NotificationCenter.default.post(name: .mirOpenStudio, object: nil) }
+                Button(i18n("局部改歌…")) { NotificationCenter.default.post(name: .mirOpenCut, object: nil) }
+                Divider()
+                Button(i18n("接入智能体 · 聊天…")) { NotificationCenter.default.post(name: .mirOpenAgent, object: nil) }
+            }
+            // ── 界面语言（2026-12-26 对齐 ACE MIR：同一份 11 种语言名单）──
+            CommandMenu(i18n("Language / 语言")) {
+                ForEach(LanguageStore.choices, id: \.code) { c in
+                    Button((LanguageStore.shared.code == c.code ? "✓ " : "   ") + c.name) {
+                        LanguageStore.shared.code = c.code
+                    }
+                }
             }
         }
 
@@ -107,9 +124,9 @@ struct FileMenu: Commands {
         // 系统默认的「新建 / 打开」那一组：整组换成本程序真的有的两条。
         // （原先这一组被清空着 —— 那时候确实没有文件这回事。）
         CommandGroup(replacing: .newItem) {
-            Button("新建一首") { vm.addNew() }
+            Button(i18n("新建一首")) { vm.addNew() }
                 .keyboardShortcut("n", modifiers: .command)
-            Button("载入一首…") { vm.presentLoadPicker() }
+            Button(i18n("载入一首…")) { vm.presentLoadPicker() }
                 .keyboardShortcut("o", modifiers: .command)
         }
 
@@ -121,25 +138,25 @@ struct FileMenu: Commands {
         //   · 先出谱子 → 只要乐谱，先不唱；出完再按「生成」就照它唱
         //   （用户 2026-10-12 特意交代过：直接点出歌的话，谱子和歌都会出来）
         CommandGroup(after: .newItem) {
-            Button("生成（按上面选的模型出）") { vm.generate() }
+            Button(i18n("生成（按上面选的模型出）")) { vm.generate() }
                 .disabled(vm.isRunning)
-            Button("先出谱子（只要乐谱，先不唱）") { vm.generateScoreOnly() }
+            Button(i18n("先出谱子（只要乐谱，先不唱）")) { vm.generateScoreOnly() }
                 .disabled(vm.isRunning || vm.engine != .yue2)
         }
 
         // 系统默认的「保存 / 导出」那一组：换成本程序的「导出谱子」。
         // ⌘S 给 XML 那条 —— 他要拿进 Dorico 的正是这一种。
         CommandGroup(replacing: .saveItem) {
-            Button("导出谱子（MusicXML）") { vm.exportScore(as: .xml) }
+            Button(i18n("导出谱子（MusicXML）")) { vm.exportScore(as: .xml) }
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(!vm.canExportScore)
-            Button("导出谱子（abc）") { vm.exportScore(as: .abc) }
+            Button(i18n("导出谱子（abc）")) { vm.exportScore(as: .abc) }
                 .disabled(!vm.canExportScore)
         }
 
         CommandGroup(after: .saveItem) {
             Divider()
-            Button("导入谱子…") { vm.importScore() }
+            Button(i18n("导入谱子…")) { vm.importScore() }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
         }
     }

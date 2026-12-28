@@ -13,6 +13,10 @@ final class BackendClient: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var lastError: String = ""
 
+    /// 这一趟的作品目录 —— 「边生成边听」（2026-12-20）靠它找到
+    /// `<runDir>/.acm/session.json`（ACE Music 的会话号写在那里）。
+    @Published private(set) var currentRunDir: URL?
+
     /// 这一趟是几点几分起的 —— 界面拿它算「已经等了 X」。
     ///
     /// 为什么需要它：光有一根进度条，百分比在半分钟里不动，等待的人就会以为
@@ -106,6 +110,7 @@ final class BackendClient: ObservableObject {
             let runDir = outputRoot.appendingPathComponent(
                 Self.folderName(stamp: stamp, title: request.title))
             try FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true)
+            currentRunDir = runDir
             let paramsURL = runDir.appendingPathComponent("params.json")
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
@@ -119,7 +124,7 @@ final class BackendClient: ObservableObject {
             startedAt = Date()
             let fresh = ProgressSnapshot(percent: 0, state: "running", message: "正在启动…",
                                          updated: 0, output: nil,
-                                         detail: "先把这一趟交给引擎，马上就有下文")
+                                         detail: i18n("先把这一趟交给引擎，马上就有下文"))
             progress = fresh
             if let data = try? JSONEncoder().encode(fresh) {
                 try? data.write(to: progressFile)
@@ -156,9 +161,9 @@ final class BackendClient: ObservableObject {
             //
             // 先自己看一眼，说不通就当场说清楚 —— 别让它变成一次无声的等待。
             if !FileManager.default.isReadableFile(atPath: script) {
-                lastError = "系统没让 灵感路由 读你的项目文件夹。到「系统设置 → 隐私与安全性 → 文件与文件夹」里把 灵感路由 打开，再点一次生成。"
+                lastError = i18n("系统没让 灵感路由 读你的项目文件夹。到「系统设置 → 隐私与安全性 → 文件与文件夹」里把 灵感路由 打开，再点一次生成。")
                 progress = ProgressSnapshot(percent: 0, state: "failed",
-                                            message: "打不开项目文件夹", updated: 0,
+                                            message: i18n("打不开项目文件夹"), updated: 0,
                                             output: nil)
                 return
             }
@@ -194,7 +199,7 @@ final class BackendClient: ObservableObject {
             startPolling()
 
         } catch {
-            lastError = "启动失败：\(error.localizedDescription)"
+            lastError = i18n("启动失败：%@", String(describing: (error.localizedDescription)))
             progress = ProgressSnapshot(percent: 0, state: "failed", message: lastError, updated: 0, output: nil)
         }
     }
@@ -214,7 +219,7 @@ final class BackendClient: ObservableObject {
                 kill(pid, SIGKILL)
             }
         }
-        progress = ProgressSnapshot(percent: progress.percent, state: "idle", message: "已手动停止", updated: 0, output: nil)
+        progress = ProgressSnapshot(percent: progress.percent, state: "idle", message: i18n("已手动停止"), updated: 0, output: nil)
     }
 
     // MARK: - 轮询 progress.json
@@ -272,7 +277,7 @@ final class BackendClient: ObservableObject {
             let reported = progress.message
             var message: String
             if reported.isEmpty || reported == "正在启动…" {
-                message = "引擎没能启动（退出码 \(status)）"
+                message = i18n("引擎没能启动（退出码 %@）", String(describing: (status)))
                 if let tail = Self.logTail(lastLogURL) {
                     message += "：" + tail
                 }
@@ -349,7 +354,7 @@ final class BackendClient: ObservableObject {
         guard let snap = readProgress(), snap.state == "running" else { return }
         var fixed = snap
         fixed.state = "failed"
-        fixed.message = "上次生成没有正常结束（界面被关闭或强制退出）"
+        fixed.message = i18n("上次生成没有正常结束（界面被关闭或强制退出）")
         // 上一趟那句「通常一两分钟」别留在失败信息底下 —— 它说的是那次，
         // 摆在这儿会像在解释这次为什么失败。
         fixed.detail = nil

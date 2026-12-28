@@ -172,7 +172,7 @@ final class DevicePlayer: ObservableObject {
                         UInt32(MemoryLayout<AudioDeviceID>.size)
                     )
                     if status != noErr {
-                        note = "切换声卡失败（错误码 \(status)），这次按系统默认设备播放"
+                        note = i18n("切换声卡失败（错误码 %@），这次按系统默认设备播放", String(describing: (status)))
                     } else {
                         // 写了不等于生效 —— 读回来确认，读到的才是真的
                         var readBack = AudioDeviceID(0)
@@ -182,13 +182,13 @@ final class DevicePlayer: ObservableObject {
                             kAudioUnitScope_Global, 0, &readBack, &size
                         )
                         if readStatus == noErr, readBack != target {
-                            let wanted = AudioDeviceCatalog.name(of: target) ?? "所选设备"
-                            let actual = AudioDeviceCatalog.name(of: readBack) ?? "别的设备"
-                            note = "想切到「\(wanted)」，但实际用的是「\(actual)」"
+                            let wanted = AudioDeviceCatalog.name(of: target) ?? i18n("所选设备")
+                            let actual = AudioDeviceCatalog.name(of: readBack) ?? i18n("别的设备")
+                            note = i18n("想切到「%@」，但实际用的是「%@」", String(describing: (wanted)), String(describing: (actual)))
                         }
                     }
                 } else {
-                    note = "拿不到输出单元，这次按系统默认设备播放"
+                    note = i18n("拿不到输出单元，这次按系统默认设备播放")
                 }
             }
 
@@ -211,7 +211,7 @@ final class DevicePlayer: ObservableObject {
             playingURL = url
             return note
         } catch {
-            return "播放失败：\(error.localizedDescription)"
+            return i18n("播放失败：%@", String(describing: (error.localizedDescription)))
         }
     }
 

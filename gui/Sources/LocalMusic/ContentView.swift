@@ -24,6 +24,27 @@ final class AppViewModel: ObservableObject {
     /// 打开「纯器乐」前先把词存这儿，关掉时原样还回去（2026-11-02 加）
     @Published var lyricsBeforeInstrumental: String = ""
     @Published var playingID: UUID?
+
+    // MARK: - 边生成边听（2026-12-20）
+
+    /// 正在跑、能边听的那一条（拿到 ACE Music 的会话号才算数）。
+    @Published var liveItemID: UUID?
+    /// 已经能听多少秒 —— > 0 的时候播放键亮起。
+    @Published var liveReadySeconds: Double = 0
+    /// 已经放过多少秒（界面提示用）。
+    @Published var livePlayedSeconds: Double = 0
+    /// 用户按了播放（含正在等下一段）。
+    @Published var livePlaying: Bool = false
+    /// 正在放，但下一段还没生成好。
+    @Published var liveWaiting: Bool = false
+    /// 直播放这行提示 / 错因。
+    @Published var liveAudioMessage: String = ""
+
+    private var aceLiveStream: AceLiveStream?
+    private var aceLiveWatchTask: Task<Void, Never>?
+
+    /// 自检用：直播放卡住时看是哪一层（调用给 CS_ACE_LIVE 的日志）。
+    var liveDebugSummary: String { aceLiveStream?.debugSummary ?? "(no stream)" }
     @Published var exportMessage: String = ""
     @Published var exporting: Bool = false
     /// 「送进 ACE Studio」那一条的状态。
@@ -134,6 +155,107 @@ final class AppViewModel: ObservableObject {
     /// 正在生成的是哪一条。用它（而不是"当前选中的"）来收结果 ——
     /// 否则生成期间用户点到别的条目，结果就会写错地方。
     private var runningID: UUID?
+
+    // MARK: - ACE Music Flash 的 plan（2026-12-20）
+
+    /// 预览过 plan 才为 true —— false 时请求跟原来一模一样（什么都不加）。
+    @Published var acePlanActive = false
+    /// 正在让 ACE Music 想方案（按钮转成「正在想方案…」、别再点）。
+    @Published var acePlanBusy = false
+    /// 「预览 plan / 编辑 plan」那一行状态字。
+    @Published var acePlanMessage = ""
+    /// 预览那一刻的描述、歌词：之后改过就提示「方案旧了」。
+    @Published var acePlanBasePrompt = ""
+    @Published var acePlanBaseLyrics = ""
+    /// 预览的请求号：回来晚了（这中间按了「新建」/换了歌）就不往表单里写。
+    private var acePlanPreviewID = UUID()
+
+    /// 这个请求有没有带 plan 的字段（历史条目点回来时，用它决定要不要显示「编辑 plan」）。
+    static func hasAcePlanFields(_ r: GenerationRequest) -> Bool {
+        let lang = r.language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !r.planCaption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || r.bpm != nil
+            || !r.keyscale.trimmingCharacters(in: .whitespaces).isEmpty
+            || !r.timeSignature.trimmingCharacters(in: .whitespaces).isEmpty
+            || (lang != "" && lang != "unknown")
+            || r.planCaptionPrompt
+    }
+
+    var acePlanStale: Bool {
+        acePlanActive && (form.prompt != acePlanBasePrompt || form.lyrics != acePlanBaseLyrics)
+    }
+
+    /// 「预览 plan」：让 ACE Music 先想一份方案（不出声、不写谱）。
+    /// 走引擎 HTTP 的 abc:false + music:false（跟 MIR Studio 那条路同一个做法）：
+    /// 等最终那条 metadata → 把字段摆进「编辑 plan」；生成时由适配器把改过的字段带回去。
+    func previewAcePlan() {
+        guard engine == .aceMusic, !isRunning, !acePlanBusy else { return }
+        let prompt = form.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else {
+            acePlanMessage = i18n("先写一句描述（风格 / 编制 / 情绪 / 速度），再预览 plan")
+            return
+        }
+        let rawLyrics = form.lyrics
+        let lyrics = SectionTags.toEngine(Self.lyricsForEngine(rawLyrics))
+        // 「自动时长」= 这一趟也不带 duration，看模型自己按提示词 + plan 定多少。
+        let duration: Double? = form.durationAuto ? nil : min(engine.maxSeconds, max(10, form.duration))
+        let seed = form.seed
+        let requestID = UUID()
+        acePlanPreviewID = requestID
+        acePlanBusy = true
+        acePlanMessage = i18n("正在让 ACE Music 想方案（速度、调、拍号、语言、描述）… 这一步不出声，也不写谱。")
+        Task { @MainActor in
+            do {
+                let plan = try await AcePlanClient.preview(
+                    caption: prompt, lyrics: lyrics, duration: duration, seed: seed)
+                guard self.acePlanPreviewID == requestID else { return }
+                self.form.planCaption = plan.caption
+                self.form.bpm = plan.bpm
+                self.form.keyscale = plan.keyscale
+                self.form.timeSignature = plan.timesignature
+                self.form.language = plan.language.isEmpty ? "unknown" : plan.language
+                if plan.duration > 0 {
+                    self.form.duration = min(self.engine.maxSeconds, max(10, plan.duration))
+                }
+                self.form.planCaptionPrompt = false
+                self.form.seed = plan.seed
+                self.acePlanBasePrompt = self.form.prompt
+                self.acePlanBaseLyrics = rawLyrics
+                self.acePlanActive = true
+                self.acePlanMessage = i18n("方案想好了 —— 可以在「编辑 plan」里改；改完按「生成」或「先出谱子」，就照这份 plan 来。")
+            } catch {
+                guard self.acePlanPreviewID == requestID else { return }
+                self.acePlanMessage = i18n("预览 plan 没成：(error.localizedDescription)")
+            }
+            if self.acePlanPreviewID == requestID { self.acePlanBusy = false }
+        }
+    }
+
+    /// 「清掉 plan」：回到没有方案的样子（这不碰时长，时长是上面那个框的事）。
+    func clearAcePlan() {
+        acePlanPreviewID = UUID()
+        acePlanBusy = false
+        acePlanActive = false
+        acePlanMessage = ""
+        acePlanBasePrompt = ""
+        acePlanBaseLyrics = ""
+        form.planCaption = ""
+        form.planCaptionPrompt = false
+        form.bpm = nil
+        form.keyscale = ""
+        form.timeSignature = ""
+        form.language = "unknown"
+    }
+
+    /// 新建 / 换歌时：把 plan 的状态归零（别拿上一首的方案）。
+    private func resetAcePlanState() {
+        acePlanPreviewID = UUID()
+        acePlanBusy = false
+        acePlanActive = false
+        acePlanMessage = ""
+        acePlanBasePrompt = ""
+        acePlanBaseLyrics = ""
+    }
 
     init() {
         let player = self.player
@@ -254,7 +376,7 @@ final class AppViewModel: ObservableObject {
     func applyStudioRegenerate(_ request: BridgeInbox.Regenerate) {
         guard let abc = request.abc, !abc.isEmpty else { return }
         guard !isRunning else {
-            studioMessage = "MIR Studio 送来一份改好的谱，但这边正在生成 —— 等这一轮完了再点一次「重新出歌」。"
+            studioMessage = i18n("MIR Studio 送来一份改好的谱，但这边正在生成 —— 等这一轮完了再点一次「重新出歌」。")
             return
         }
 
@@ -268,7 +390,7 @@ final class AppViewModel: ObservableObject {
         do {
             try abc.write(to: file, atomically: true, encoding: .utf8)
         } catch {
-            studioMessage = "MIR Studio 的谱收下了，但存不下来：\(error.localizedDescription)"
+            studioMessage = i18n("MIR Studio 的谱收下了，但存不下来：%@", String(describing: (error.localizedDescription)))
             return
         }
 
@@ -288,14 +410,14 @@ final class AppViewModel: ObservableObject {
         let dry = ProcessInfo.processInfo.environment["CS_STUDIO_DRY"] == "1"
             || UserDefaults.standard.bool(forKey: "CSStudioDry")
         if dry {
-            print("[CS] MIR Studio 重唱请求（dry）—— 谱=\(file.lastPathComponent)"
-                + " 风格=\(form.prompt.prefix(24)) 词=\(form.lyrics.prefix(24))"
-                + " 档=\(yue2Tier)")
-            studioMessage = "（自检）MIR Studio 送来一份谱：\(file.lastPathComponent)"
+            print(i18n("[CS] MIR Studio 重唱请求（dry）—— 谱=%@", String(describing: (file.lastPathComponent)))
+                + i18n(" 风格=%@ 词=%@", String(describing: (form.prompt.prefix(24))), String(describing: (form.lyrics.prefix(24))))
+                + i18n(" 档=%@", String(describing: (yue2Tier))))
+            studioMessage = i18n("（自检）MIR Studio 送来一份谱：%@", String(describing: (file.lastPathComponent)))
             return
         }
 
-        studioMessage = "MIR Studio 送来一份改好的谱 —— 开始重唱。"
+        studioMessage = i18n("MIR Studio 送来一份改好的谱 —— 开始重唱。")
         generate()
     }
 
@@ -377,7 +499,7 @@ final class AppViewModel: ObservableObject {
         }
         let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !prompt.isEmpty { return String(prompt.prefix(22)) }
-        return "未命名"
+        return i18n("未命名")
     }
 
     // MARK: 操作
@@ -391,6 +513,7 @@ final class AppViewModel: ObservableObject {
         tier = .low
         selectedID = nil
         exportMessage = ""
+        resetAcePlanState()
         // 谱子那份备忘录也要清：`form = GenerationRequest()` 已经把 `abcPath`
         // 清掉了，而卡片第一行读的正是它 —— 留着旧读数，下一次「先出谱子」
         // 那张卡就会**拿上一份的拍号调号**来显示（那是假话，比空着更糟）。
@@ -409,6 +532,12 @@ final class AppViewModel: ObservableObject {
         mode = GenerationMode.allCases.first { $0.apiValue == item.request.mode } ?? .generate
         tier = QualityTier.allCases.first { $0.steps == item.request.steps } ?? .low
         applyEngine(from: item.request)
+        resetAcePlanState()
+        if Self.hasAcePlanFields(item.request) {
+            acePlanActive = true
+            acePlanBasePrompt = item.request.prompt
+            acePlanBaseLyrics = item.request.lyrics
+        }
     }
 
     // MARK: - 8001 语义服务（SheetSage2）
@@ -419,7 +548,7 @@ final class AppViewModel: ObservableObject {
     /// 送进 YuE2 的仍然是一份剥掉和弦的旋律 —— 和弦根本不进 AI，
     /// 所以它连改写的机会都没有。
     func analyzeWithSheetSage2(_ file: URL) {
-        ss2Status = "正在整理乐谱…"
+        ss2Status = i18n("正在整理乐谱…")
         ss2Busy = true
         ss2Summary = ""
         let root = client.root
@@ -455,8 +584,8 @@ final class AppViewModel: ObservableObject {
     /// 2026-10-24 起改走 `audio.cpp`（GGUF + Metal），并且**多给一样东西：MIDI**。
     func importAudioForCover() {
         let panel = NSOpenPanel()
-        panel.title = "选择一段音频"
-        panel.message = "整首歌、或一段干净的人声都行。它只在本机拆，不出网。"
+        panel.title = i18n("选择一段音频")
+        panel.message = i18n("整首歌、或一段干净的人声都行。它只在本机拆，不出网。")
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType.audio]
@@ -464,11 +593,11 @@ final class AppViewModel: ObservableObject {
 
         // 三个按钮摆明白：同一段音频，谱子和 MIDI 是两个用途，别用一个开关含糊过去
         let alert = NSAlert()
-        alert.messageText = "要拆什么？"
-        alert.informativeText = "谱子用来改；MIDI 用来拖进 Dorico 或 DAW。两个都拆要跑两次，多等半分钟。"
-        alert.addButton(withTitle: "草稿谱 + MIDI")
-        alert.addButton(withTitle: "只要草稿谱")
-        alert.addButton(withTitle: "只要 MIDI")
+        alert.messageText = i18n("要拆什么？")
+        alert.informativeText = i18n("谱子用来改；MIDI 用来拖进 Dorico 或 DAW。两个都拆要跑两次，多等半分钟。")
+        alert.addButton(withTitle: i18n("草稿谱 + MIDI"))
+        alert.addButton(withTitle: i18n("只要草稿谱"))
+        alert.addButton(withTitle: i18n("只要 MIDI"))
         let choice = alert.runModal()
         guard choice != .abort else { return }
         let wantScore = choice == .alertFirstButtonReturn || choice == .alertSecondButtonReturn
@@ -490,8 +619,8 @@ final class AppViewModel: ObservableObject {
     func pickMIDIForContract() {
         guard !isRunning else { return }
         let panel = NSOpenPanel()
-        panel.title = "选一份 MIDI —— 器乐草稿"
-        panel.message = "它会变成一条器乐线，照它出一版器乐。人声永远是空的。"
+        panel.title = i18n("选一份 MIDI —— 器乐草稿")
+        panel.message = i18n("它会变成一条器乐线，照它出一版器乐。人声永远是空的。")
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType.midi]
@@ -506,14 +635,14 @@ final class AppViewModel: ObservableObject {
     func contractFrom(midi file: URL) {
         guard !isRunning else { return }
         guard !form.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            exportMessage = "先在上面「风格」里写一句，比如 warm clean guitar, 120 BPM —— 契约版靠这句定声音。"
+            exportMessage = i18n("先在上面「风格」里写一句，比如 warm clean guitar, 120 BPM —— 契约版靠这句定声音。")
             return
         }
 
         let root = BackendClient.locateRoot()
         let script = root.appendingPathComponent("scripts/midi_to_ins.py")
         guard FileManager.default.fileExists(atPath: script.path) else {
-            exportMessage = "找不到压线的那个脚本：\(script.path)"
+            exportMessage = i18n("找不到压线的那个脚本：%@", String(describing: (script.path)))
             return
         }
 
@@ -521,11 +650,11 @@ final class AppViewModel: ObservableObject {
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = formatter.string(from: Date())
         let base = file.deletingPathExtension().lastPathComponent
-        let folder = client.outputRoot.appendingPathComponent("\(stamp) 契约-\(base)")
+        let folder = client.outputRoot.appendingPathComponent(i18n("%@ 契约-%@", String(describing: (stamp)), String(describing: (base))))
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let out = folder.appendingPathComponent("器乐线.abc")
+        let out = folder.appendingPathComponent(i18n("器乐线.abc"))
 
-        exportMessage = "正在把这份 MIDI 压成一条器乐线…"
+        exportMessage = i18n("正在把这份 MIDI 压成一条器乐线…")
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -540,7 +669,7 @@ final class AppViewModel: ObservableObject {
                 guard let self else { return }
                 guard p.terminationStatus == 0,
                       FileManager.default.fileExists(atPath: out.path) else {
-                    self.exportMessage = "这份 MIDI 压不成线：\(text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(200))"
+                    self.exportMessage = i18n("这份 MIDI 压不成线：%@", String(describing: (text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(200))))
                     return
                 }
                 // 压好了：把这条线交给「契约版」通道，人声留空，直接开跑
@@ -548,14 +677,14 @@ final class AppViewModel: ObservableObject {
                 self.form.contractABC = out.path
                 self.form.abcPath = ""
                 self.form.lyrics = ""
-                self.exportMessage = "器乐线好了（\(text.trimmingCharacters(in: .whitespacesAndNewlines))），开始出器乐"
+                self.exportMessage = i18n("器乐线好了（%@），开始出器乐", String(describing: (text.trimmingCharacters(in: .whitespacesAndNewlines))))
                 self.generate()
                 // 这一版用完就把通道摘掉：免得下一次普通「生成」还偷偷走契约版
                 self.form.contractABC = ""
             }
         }
         do { try proc.run() } catch {
-            exportMessage = "压线起不来：\(error.localizedDescription)"
+            exportMessage = i18n("压线起不来：%@", String(describing: (error.localizedDescription)))
         }
     }
 
@@ -578,25 +707,25 @@ final class AppViewModel: ObservableObject {
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = formatter.string(from: Date())
         let base = file.deletingPathExtension().lastPathComponent
-        let folder = client.outputRoot.appendingPathComponent("\(stamp) 听写-\(base)")
+        let folder = client.outputRoot.appendingPathComponent(i18n("%@ 听写-%@", String(describing: (stamp)), String(describing: (base))))
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
-            transcribeStatus = "建不了输出文件夹：\(error.localizedDescription)"
+            transcribeStatus = i18n("建不了输出文件夹：%@", String(describing: (error.localizedDescription)))
             return
         }
 
         transcribeBusy = true
-        transcribeStatus = "正在拆…（模型第一次要把权重读进内存，开头慢一点）"
+        transcribeStatus = i18n("正在拆…（模型第一次要把权重读进内存，开头慢一点）")
         Task { @MainActor in
             var notes: [String] = []
             do {
                 if wantScore {
                     guard cpp.canTranscribeToScore else {
                         throw AudioCppClient.Failure.notInstalled(
-                            "没找到 SheetSage2 的模型文件，出不了谱。\(cpp.human)")
+                            i18n("没找到 SheetSage2 的模型文件，出不了谱。%@", String(describing: (cpp.human))))
                     }
-                    let abcURL = folder.appendingPathComponent("草稿.abc")
+                    let abcURL = folder.appendingPathComponent(i18n("草稿.abc"))
                     let draft = try await AudioCppClient.transcribeToScore(audio: file, output: abcURL)
 
                     // 拿到草稿第一件事：交给 8001 服务"理干净"（结构校验、和弦原样、版权头）。
@@ -609,22 +738,22 @@ final class AppViewModel: ObservableObject {
                     }
                     try finalABC.write(to: abcURL, atomically: true, encoding: .utf8)
                     ss2MelodyABC = ""
-                    notes.append("草稿谱（草稿.abc）")
+                    notes.append(i18n("草稿谱（草稿.abc）"))
 
                     // ★ 2026-10-26：整理成 YuE2 认的双行谱（Vocal + Ins）。
                     //   听来的谱常差一个八度；到工作室里点「人声降八度」一键改。
-                    let twoURL = folder.appendingPathComponent("双行谱.abc")
+                    let twoURL = folder.appendingPathComponent(i18n("双行谱.abc"))
                     var shownURL = abcURL
                     if AudioCppClient.buildTwoVoices(from: abcURL, to: twoURL),
                        let two = try? String(contentsOf: twoURL, encoding: .utf8),
                        !two.isEmpty {
                         shownURL = twoURL
                         ss2RepairedABC = two
-                        ss2Summary = "音频拆成双行谱了：旋律 + 低音骨架。八度不对，到工作室里调。"
-                        notes.append("双行谱（双行谱.abc）")
+                        ss2Summary = i18n("音频拆成双行谱了：旋律 + 低音骨架。八度不对，到工作室里调。")
+                        notes.append(i18n("双行谱（双行谱.abc）"))
                     } else {
                         ss2RepairedABC = finalABC
-                        ss2Summary = "音频拆成谱了。先看谱面，改完再送唱。"
+                        ss2Summary = i18n("音频拆成谱了。先看谱面，改完再送唱。")
                     }
 
                     // 顺手出一份 MusicXML —— 他要拖进 Dorico 的就是这个
@@ -636,10 +765,10 @@ final class AppViewModel: ObservableObject {
                 if wantMIDI {
                     guard cpp.canTranscribeToMIDI else {
                         throw AudioCppClient.Failure.notInstalled(
-                            "没找到 MuScriptor 的模型文件，出不了 MIDI。\(cpp.human)")
+                            i18n("没找到 MuScriptor 的模型文件，出不了 MIDI。%@", String(describing: (cpp.human))))
                     }
-                    let midURL = folder.appendingPathComponent("拆轨.mid")
-                    let eventsURL = folder.appendingPathComponent("拆轨乐器.json")
+                    let midURL = folder.appendingPathComponent(i18n("拆轨.mid"))
+                    let eventsURL = folder.appendingPathComponent(i18n("拆轨乐器.json"))
                     let used = try await AudioCppClient.transcribeToMIDI(
                         audio: file, output: midURL, eventsOut: eventsURL)
                     // 记下来源与产物：「改改乐器」要拿同一段音频、写回同一个文件
@@ -649,15 +778,15 @@ final class AppViewModel: ObservableObject {
                     // 补乐器名：文件里写英文，界面上说中文
                     let tracks = (try? MIDITrackNames.annotate(midURL)) ?? []
                     if tracks.isEmpty {
-                        notes.append("MIDI（拆轨.mid）")
+                        notes.append(i18n("MIDI（拆轨.mid）"))
                     } else {
-                        notes.append("MIDI（拆轨.mid，\(tracks.count) 轨："
+                        notes.append(i18n("MIDI（拆轨.mid，%@ 轨：", String(describing: (tracks.count)))
                                      + tracks.map { $0.chinese }.joined(separator: "、") + "）")
                     }
                 }
 
                 transcribeBusy = false
-                transcribeStatus = "拆好了，存在「\(folder.lastPathComponent)」——"
+                transcribeStatus = i18n("拆好了，存在「%@」——", String(describing: (folder.lastPathComponent)))
                     + notes.joined(separator: "；")
                 if wantScore { ss2ShowsPanel = true }
             } catch {
@@ -682,14 +811,14 @@ final class AppViewModel: ObservableObject {
         showsInstrumentPicker = false
         retranscribeBusy = true
         transcribeStatus = picked.isEmpty
-            ? "重拆中…（这回不点名，让它自己判断）"
-            : "重拆中…（只出："
+            ? i18n("重拆中…（这回不点名，让它自己判断）")
+            : i18n("重拆中…（只出：")
                 + picked.map { MuScriptorInstrumentCatalog.chinese(for: $0) }.joined(separator: "、")
                 + "）"
         Task { @MainActor in
             do {
                 let eventsURL = out.deletingLastPathComponent()
-                    .appendingPathComponent("拆轨乐器.json")
+                    .appendingPathComponent(i18n("拆轨乐器.json"))
                 let used = try await AudioCppClient.transcribeToMIDI(
                     audio: audio, output: out, instruments: picked, eventsOut: eventsURL)
                 lastMIDIInstruments = used
@@ -697,11 +826,11 @@ final class AppViewModel: ObservableObject {
                 retranscribeBusy = false
                 let folderName = out.deletingLastPathComponent().lastPathComponent
                 if tracks.isEmpty {
-                    transcribeStatus = "重拆完了，这回一条轨都没分出来 —— 还在「\(folderName)」里。"
+                    transcribeStatus = i18n("重拆完了，这回一条轨都没分出来 —— 还在「%@」里。", String(describing: (folderName)))
                 } else {
-                    transcribeStatus = "重拆好了（\(tracks.count) 轨："
+                    transcribeStatus = i18n("重拆好了（%@ 轨：", String(describing: (tracks.count)))
                         + tracks.map { $0.chinese }.joined(separator: "、")
-                        + "）—— 还在「\(folderName)」里。"
+                        + i18n("）—— 还在「%@」里。", String(describing: (folderName)))
                 }
             } catch {
                 retranscribeBusy = false
@@ -717,8 +846,8 @@ final class AppViewModel: ObservableObject {
     /// 扒词不是终点，是让这首歌能重新配词、重新唱。
     func pickAudioForLyrics() {
         let panel = NSOpenPanel()
-        panel.title = "选一首歌扒歌词"
-        panel.message = "先把伴奏剥掉，再认人声里的字。"
+        panel.title = i18n("选一首歌扒歌词")
+        panel.message = i18n("先把伴奏剥掉，再认人声里的字。")
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.audio]
@@ -738,25 +867,25 @@ final class AppViewModel: ObservableObject {
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = formatter.string(from: Date())
         let base = file.deletingPathExtension().lastPathComponent
-        let folder = client.outputRoot.appendingPathComponent("\(stamp) 歌词-\(base)")
+        let folder = client.outputRoot.appendingPathComponent(i18n("%@ 歌词-%@", String(describing: (stamp)), String(describing: (base))))
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
-            lyricsStatus = "建不了输出文件夹：\(error.localizedDescription)"
+            lyricsStatus = i18n("建不了输出文件夹：%@", String(describing: (error.localizedDescription)))
             return
         }
 
         lyricsBusy = true
-        lyricsStatus = "正在拆人声…（第一次跑要读模型，开头慢一点）"
+        lyricsStatus = i18n("正在拆人声…（第一次跑要读模型，开头慢一点）")
         Task { @MainActor in
             do {
                 let text = try await AudioCppClient.transcribeLyrics(audio: file, outDir: folder)
                 form.lyrics = text
-                lastVocals = folder.appendingPathComponent("人声分离/vocals.wav")
+                lastVocals = folder.appendingPathComponent(i18n("人声分离/vocals.wav"))
                 lastLyricsFolder = folder
                 lyricsBusy = false
-                lyricsStatus = "认出来了（\(text.count) 字），已填进歌词框；"
-                    + "也存进了「\(folder.lastPathComponent)」"
+                lyricsStatus = i18n("认出来了（%@ 字），已填进歌词框；", String(describing: (text.count)))
+                    + i18n("也存进了「%@」", String(describing: (folder.lastPathComponent)))
             } catch {
                 lyricsBusy = false
                 lyricsStatus = error.localizedDescription
@@ -771,27 +900,27 @@ final class AppViewModel: ObservableObject {
     func realignLyrics() {
         guard let vocals = lastVocals,
               FileManager.default.fileExists(atPath: vocals.path) else {
-            alignStatus = "先扒一次歌词，才有干声可以对齐。"
+            alignStatus = i18n("先扒一次歌词，才有干声可以对齐。")
             return
         }
         guard let folder = lastLyricsFolder else { return }
         let text = form.lyrics.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
-            alignStatus = "歌词框是空的。"
+            alignStatus = i18n("歌词框是空的。")
             return
         }
 
         alignBusy = true
-        alignStatus = "正在按你改过的词对齐…"
+        alignStatus = i18n("正在按你改过的词对齐…")
         Task { @MainActor in
             // 按「呼吸」切：静音检测找人声段，词按行/句切，一句对一段。
             // 这条路不跑识别（用的是框里的词），所以快，而且句界来自真的停顿。
             let words = await AudioCppClient.alignBySentence(text: text, vocals: vocals, outDir: folder)
             alignBusy = false
             if words.isEmpty {
-                alignStatus = "没对上。"
+                alignStatus = i18n("没对上。")
             } else {
-                alignStatus = "对上了：\(words.count) 个字，存了 歌词时间.txt / 歌词对齐.json"
+                alignStatus = i18n("对上了：%@ 个字，存了 歌词时间.txt / 歌词对齐.json", String(describing: (words.count)))
             }
         }
     }
@@ -802,8 +931,8 @@ final class AppViewModel: ObservableObject {
     /// 它回答的问题只有一个：**我写的这张谱，听起来是我想的那样吗？**
     func playScoreFile() {
         let panel = NSOpenPanel()
-        panel.title = "选一份谱子"
-        panel.message = "照谱奏：音高、时值、连音线原样，不加表现。"
+        panel.title = i18n("选一份谱子")
+        panel.message = i18n("照谱奏：音高、时值、连音线原样，不加表现。")
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         var types: [UTType] = [.xml]
@@ -818,17 +947,17 @@ final class AppViewModel: ObservableObject {
     /// 照谱奏一份文件（选文件那条路和自检都走这里）。
     func playScore(at file: URL) {
         guard file.pathExtension.lowercased() != "abc" else {
-            playStatus = "照谱奏只认 MusicXML。先把 ABC 转一份 XML 再听。"
+            playStatus = i18n("照谱奏只认 MusicXML。先把 ABC 转一份 XML 再听。")
             return
         }
         playBusy = true
-        playStatus = "正在读谱…"
+        playStatus = i18n("正在读谱…")
         Task { @MainActor in
             do {
                 let score = try ScorePlayer.load(file)
                 guard !score.isEmpty else {
                     playBusy = false
-                    playStatus = "这份谱子里没有能奏出来的音。"
+                    playStatus = i18n("这份谱子里没有能奏出来的音。")
                     return
                 }
 
@@ -836,9 +965,9 @@ final class AppViewModel: ObservableObject {
                 formatter.dateFormat = "yyyyMMdd-HHmmss"
                 let stamp = formatter.string(from: Date())
                 let base = file.deletingPathExtension().lastPathComponent
-                let folder = client.outputRoot.appendingPathComponent("\(stamp) 照谱奏-\(base)")
+                let folder = client.outputRoot.appendingPathComponent(i18n("%@ 照谱奏-%@", String(describing: (stamp)), String(describing: (base))))
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let wav = folder.appendingPathComponent("照谱奏.wav")
+                let wav = folder.appendingPathComponent(i18n("照谱奏.wav"))
 
                 let began = Date()
                 try ScorePlayer.render(score, to: wav)
@@ -846,11 +975,11 @@ final class AppViewModel: ObservableObject {
 
                 playOutput = wav
                 playBusy = false
-                playStatus = score.summary + "；出声用了 \(String(format: "%.1f", elapsed)) 秒"
+                playStatus = score.summary + i18n("；出声用了 %@ 秒", String(describing: (String(format: "%.1f", elapsed))))
 
                 let device = AudioDeviceCatalog.resolve(savedName: preferredOutputDeviceName)
                 if let problem = player.play(url: wav, device: device) {
-                    playStatus += "（播放没成：\(problem)）"
+                    playStatus += i18n("（播放没成：%@）", String(describing: (problem)))
                 }
             } catch {
                 playBusy = false
@@ -867,8 +996,8 @@ final class AppViewModel: ObservableObject {
     ///   所以界面上没有把它写成"改善唱词"之类的字样。
     func pickLoRA() {
         let panel = NSOpenPanel()
-        panel.title = "选一份 LoRA"
-        panel.message = "社区调好的 .safetensors。它改唱法和音色，不改咬字。"
+        panel.title = i18n("选一份 LoRA")
+        panel.message = i18n("社区调好的 .safetensors。它改唱法和音色，不改咬字。")
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.data]
@@ -886,7 +1015,7 @@ final class AppViewModel: ObservableObject {
             || FileManager.default.fileExists(atPath: converted.path) {
             form.loraPath = file.lastPathComponent.hasSuffix("-mlx.safetensors")
                 ? file.path : converted.path
-            exportMessage = "已挂上「\(file.lastPathComponent)」，下一次生成会带它"
+            exportMessage = i18n("已挂上「%@」，下一次生成会带它", String(describing: (file.lastPathComponent)))
             return
         }
         convertLoRA(file, to: converted)
@@ -899,11 +1028,11 @@ final class AppViewModel: ObservableObject {
         let script = client.root.appendingPathComponent("loras/convert_lora.py")
         guard FileManager.default.fileExists(atPath: python.path),
               FileManager.default.fileExists(atPath: script.path) else {
-            exportMessage = "这个 LoRA 的格式本机引擎不认，而转换工具没找到（loras/convert_lora.py）"
+            exportMessage = i18n("这个 LoRA 的格式本机引擎不认，而转换工具没找到（loras/convert_lora.py）")
             return
         }
         loraBusy = true
-        exportMessage = "正在把这件 LoRA 转成本机格式…"
+        exportMessage = i18n("正在把这件 LoRA 转成本机格式…")
         let p = Process()
         p.executableURL = python
         p.arguments = [script.path, file.path]
@@ -914,15 +1043,15 @@ final class AppViewModel: ObservableObject {
                 if proc.terminationStatus == 0,
                    FileManager.default.fileExists(atPath: converted.path) {
                     self.form.loraPath = converted.path
-                    self.exportMessage = "已挂上「\(file.lastPathComponent)」，下一次生成会带它"
+                    self.exportMessage = i18n("已挂上「%@」，下一次生成会带它", String(describing: (file.lastPathComponent)))
                 } else {
-                    self.exportMessage = "这份 LoRA 转不了（可能不是 YuE2 的），换个文件试试"
+                    self.exportMessage = i18n("这份 LoRA 转不了（可能不是 YuE2 的），换个文件试试")
                 }
             }
         }
         do { try p.run() } catch {
             loraBusy = false
-            exportMessage = "转换起不来：\(error.localizedDescription)"
+            exportMessage = i18n("转换起不来：%@", String(describing: (error.localizedDescription)))
         }
     }
 
@@ -939,12 +1068,12 @@ final class AppViewModel: ObservableObject {
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
         } catch {
-            ss2Status = "谱子存不下来：\(error.localizedDescription)"
+            ss2Status = i18n("谱子存不下来：%@", String(describing: (error.localizedDescription)))
             return
         }
         form.abcPath = url.path
         form.coverAudio = ""
-        ss2Status = "改好的谱子已经接上，按「生成」就照它唱"
+        ss2Status = i18n("改好的谱子已经接上，按「生成」就照它唱")
         ss2ShowsPanel = false
     }
 
@@ -957,8 +1086,23 @@ final class AppViewModel: ObservableObject {
         lyrics.replacingOccurrences(of: "_", with: "-")
     }
 
+    /// 本机千问（智能体聊天）正在想的时候，不让主窗口再起别的出歌引擎 —— 两个大模型不同时占内存。
+    private func localChatBlocksGeneration() -> Bool {
+        if AgentChatRuntime.localChatBusy {
+            let alert = NSAlert()
+            alert.messageText = i18n("智能体正在用本机模型")
+            alert.informativeText = i18n("等它把这句回完（或把聊天窗口关掉，千问会自动卸载）再出歌，别让两个大模型抢内存。")
+            alert.addButton(withTitle: i18n("好"))
+            alert.runModal()
+            return true
+        }
+        return false
+    }
+
     func generate() {
-        guard !isRunning else { return }
+        guard !isRunning, !acePlanBusy else { return }
+        if localChatBlocksGeneration() { return }
+        endAceLive()
         var request = form
         request.mode = mode.apiValue
         request.engine = engine.apiValue
@@ -976,7 +1120,12 @@ final class AppViewModel: ObservableObject {
         //   这里仍按 tier 填 steps（默认 low = 8），只是界面上不再给人挑。
         //   YuE2 的档位是另一套（`yue2Tier`，8/32），照旧显示在它自己的面板里。
         request.steps = engine == .yue2 ? yue2Tier.steps : tier.steps
-        request.duration = min(engine.maxSeconds, max(10, request.duration))
+        if engine == .aceMusic && request.durationAuto {
+            // ★ 2026-12-20：时长交给模型定 —— 不钳它；适配器看到 duration_auto 就不发 duration。
+        } else {
+            request.duration = min(engine.maxSeconds, max(10, request.duration))
+        }
+        if engine != .aceMusic { request.durationAuto = false }
         // Stable Audio 没有人声：把可能残留在框里的词清掉 —— 一是它不认，
         // 二是「标题取歌词首行」那条规则会因此把这一首命名成一句歌词，
         // 而这一首明明是配乐（2026-11-10）。
@@ -1010,6 +1159,8 @@ final class AppViewModel: ObservableObject {
         selectedID = item.id
         runningID = item.id
         client.start(request: request)
+        // ★ 2026-12-20：ACE Music 那条路 —— 等会话号写出来就接上「边生成边听」。
+        if request.engine == "acemusic" { beginAceLiveWatch(itemID: item.id) }
     }
 
     /// 「翻唱」：给 ACE Music 选一段参考录音（2026-12-19）。
@@ -1019,15 +1170,15 @@ final class AppViewModel: ObservableObject {
     func pickCoverAudio() {
         guard !isRunning else { return }
         let panel = NSOpenPanel()
-        panel.title = "选一段参考录音"
-        panel.message = "ACE Music 会先把这段录音听写成谱（本机 SheetSage2），再按你的风格描述重唱。只在本机跑，不出网。"
+        panel.title = i18n("选一段参考录音")
+        panel.message = i18n("ACE Music 会先把这段录音听写成谱（本机 SheetSage2），再按你的风格描述重唱。只在本机跑，不出网。")
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType.audio]
         guard panel.runModal() == .OK, let file = panel.url else { return }
         form.coverAudio = file.path
         form.abcPath = ""          // 翻唱这条优先；旧的「照这份谱」先让位
-        exportMessage = "翻唱准备好了：\(file.lastPathComponent) —— 按「生成」就翻唱"
+        exportMessage = i18n("翻唱准备好了：%@ —— 按「生成」就翻唱", String(describing: (file.lastPathComponent)))
     }
 
     /// 「先出谱子」：只要乐谱，先不唱。约 40 秒（出整首要约 4 分半）。
@@ -1039,7 +1190,9 @@ final class AppViewModel: ObservableObject {
     /// 它只对 YuE2 有意义（ACE-Step 不出谱子），所以按钮只在 YuE2 那台显示。
     func generateScoreOnly() {
         // ★ 2026-12-19：ACE Music 也能「先出谱子」（引擎 HTTP 的 music:false，只写谱不出声）。
-        guard !isRunning, engine == .yue2 || engine == .aceMusic else { return }
+        guard !isRunning, !acePlanBusy, engine == .yue2 || engine == .aceMusic else { return }
+        if localChatBlocksGeneration() { return }
+        endAceLive()
         var request = form
         request.mode = mode.apiValue
         request.engine = engine.apiValue
@@ -1068,6 +1221,7 @@ final class AppViewModel: ObservableObject {
 
     func stop() {
         client.stop()
+        endAceLive()
         if let target = runningID ?? selectedID,
            let idx = items.firstIndex(where: { $0.id == target }) {
             items[idx].state = "idle"
@@ -1076,12 +1230,27 @@ final class AppViewModel: ObservableObject {
     }
 
     func togglePlay(_ item: GenerationItem) {
+        // ★ 2026-12-20：先看这一条是不是正在「边生成边听」——
+        // 有得听的时候，播放键就是对它说话的。
+        if liveItemID == item.id, liveReadySeconds > 0, let live = aceLiveStream {
+            if live.playing {
+                live.pause()
+                if playingID == item.id { playingID = nil }
+            } else {
+                if let now = playingID, now != item.id { player.stop() }
+                if live.play() { playingID = item.id }
+                else if !live.errorText.isEmpty { exportMessage = live.errorText }
+            }
+            return
+        }
         guard let path = item.outputPath else { return }
         if playingID == item.id {
             player.stop()
             playingID = nil
             return
         }
+        // 文件试听和直播放不能一起响 —— 要放文件，先把直播放按暂停。
+        if aceLiveStream?.playing == true { aceLiveStream?.pause() }
         let device = AudioDeviceCatalog.resolve(savedName: preferredOutputDeviceName)
         if let problem = player.play(url: URL(fileURLWithPath: path), device: device) {
             exportMessage = problem
@@ -1090,6 +1259,72 @@ final class AppViewModel: ObservableObject {
             exportMessage = ""
             playingID = item.id
         }
+    }
+
+    // MARK: - 边生成边听（2026-12-20）
+
+    /// 开一轮「边生成边听」：等 ace_engine_session.py 把会话号写进
+    /// `<runDir>/.acm/session.json` → 接上（这时还不放，等用户按播放键）。
+    private func beginAceLiveWatch(itemID: UUID) {
+        endAceLive()
+        liveItemID = itemID
+        aceLiveWatchTask = Task { @MainActor in
+            var ticks = 0
+            while !Task.isCancelled {
+                guard self.isRunning, self.liveItemID == itemID else { return }
+                if let dir = self.client.currentRunDir,
+                   let sid = Self.aceSessionID(inRunDir: dir) {
+                    self.attachAceLiveStream(sessionID: sid, itemID: itemID)
+                    return
+                }
+                ticks += 1
+                if ticks > 240 { return }   // 60 秒还没写出会话号：这一趟不是 HTTP 生成（比如翻唱）
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+    }
+
+    private static func aceSessionID(inRunDir dir: URL) -> String? {
+        let f = dir.appendingPathComponent(".acm").appendingPathComponent("session.json")
+        guard let data = try? Data(contentsOf: f),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sid = obj["id"] as? String, !sid.isEmpty else { return nil }
+        return sid
+    }
+
+    private func attachAceLiveStream(sessionID: String, itemID: UUID) {
+        guard liveItemID == itemID else { return }
+        let device = AudioDeviceCatalog.resolve(savedName: preferredOutputDeviceName)
+        let live = AceLiveStream(sessionID: sessionID, device: device)
+        aceLiveStream = live
+        live.onChange = { [weak self] in
+            guard let self, self.aceLiveStream === live else { return }
+            if self.liveReadySeconds != live.frontierSeconds { self.liveReadySeconds = live.frontierSeconds }
+            if self.livePlayedSeconds != live.playedSeconds { self.livePlayedSeconds = live.playedSeconds }
+            if self.livePlaying != live.playing { self.livePlaying = live.playing }
+            if self.liveWaiting != live.waiting { self.liveWaiting = live.waiting }
+            if self.liveAudioMessage != live.errorText { self.liveAudioMessage = live.errorText }
+        }
+        live.onEnded = { [weak self] in
+            guard let self, self.aceLiveStream === live else { return }
+            if self.playingID == itemID { self.playingID = nil }
+            self.endAceLive()
+        }
+        live.start()
+    }
+
+    /// 把「边生成边听」这一摊收掉（停声、取消盯会话号、清状态）。
+    private func endAceLive() {
+        aceLiveWatchTask?.cancel()
+        aceLiveWatchTask = nil
+        aceLiveStream?.stop()
+        aceLiveStream = nil
+        liveItemID = nil
+        liveReadySeconds = 0
+        livePlayedSeconds = 0
+        livePlaying = false
+        liveWaiting = false
+        liveAudioMessage = ""
     }
 
     /// 偏好设置里选的那块声卡（空 = 跟随系统）。
@@ -1106,7 +1341,7 @@ final class AppViewModel: ObservableObject {
         // ★ 文件不在了就**明说**，别让访达退回去把父文件夹摊开
         //   ——用户 2026-10-24 反馈的正是这个："显示文件把文件夹给拉开来"。
         guard FileManager.default.fileExists(atPath: path) else {
-            exportMessage = "这个文件不在了（可能被移动或改名）：\(url.lastPathComponent)"
+            exportMessage = i18n("这个文件不在了（可能被移动或改名）：%@", String(describing: (url.lastPathComponent)))
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -1120,7 +1355,7 @@ final class AppViewModel: ObservableObject {
         guard let path = item.outputPath ?? item.scorePath else { return }
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.fileExists(atPath: path) else {
-            exportMessage = "这个文件不在了（可能被移动或改名）：\(url.lastPathComponent)"
+            exportMessage = i18n("这个文件不在了（可能被移动或改名）：%@", String(describing: (url.lastPathComponent)))
             return
         }
         if ["xml", "musicxml", "mxl"].contains(url.pathExtension.lowercased()) {
@@ -1165,7 +1400,7 @@ final class AppViewModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
         panel.allowsMultipleSelection = false
-        panel.message = mode == .repaint ? "选一段要重绘的音频" : "选一段参考音频"
+        panel.message = mode == .repaint ? i18n("选一段要重绘的音频") : i18n("选一段参考音频")
         if panel.runModal() == .OK, let url = panel.url {
             if mode == .repaint { form.srcAudio = url.path } else { form.refAudio = url.path }
         }
@@ -1177,11 +1412,11 @@ final class AppViewModel: ObservableObject {
     /// 界面只负责问路径、报结果 —— 那条脚本 Composer Assistant 也能直接调。
     func export(_ item: GenerationItem, as format: ExportFormat) {
         guard let source = item.outputPath, FileManager.default.fileExists(atPath: source) else {
-            exportMessage = "这条还没有可导出的文件"
+            exportMessage = i18n("这条还没有可导出的文件")
             return
         }
         let panel = NSSavePanel()
-        panel.title = "导出为 \(format.rawValue)"
+        panel.title = i18n("导出为 %@", String(describing: (format.rawValue)))
         panel.message = format.detail
         panel.nameFieldStringValue = "\(item.title).\(format.ext)"
         panel.allowedContentTypes = [format == .mp3 ? UTType.mp3 : UTType.wav]
@@ -1194,7 +1429,7 @@ final class AppViewModel: ObservableObject {
         let ext = format.ext
         let label = format.rawValue
         exporting = true
-        exportMessage = "正在导出 \(label)…"
+        exportMessage = i18n("正在导出 %@…", String(describing: (label)))
 
         Task.detached { [weak self] in
             let proc = Process()
@@ -1216,7 +1451,7 @@ final class AppViewModel: ObservableObject {
             }
             let ok = failure.isEmpty
             let note = ok
-                ? "已导出：\(destPath.split(separator: "/").last.map(String.init) ?? destPath)"
+                ? i18n("已导出：%@", String(describing: (destPath.split(separator: "/").last.map(String.init) ?? destPath)))
                 : (output.isEmpty ? failure : output.trimmingCharacters(in: .whitespacesAndNewlines))
             await MainActor.run {
                 self?.exporting = false
@@ -1245,7 +1480,7 @@ final class AppViewModel: ObservableObject {
         // 谱子只要 MusicXML。手上只有 ABC 时**就地从它转一份** ——
         // 那条转换路 `ScoreFiles` 早就通了，产物落在原来那份旁边。
         send(item, score: try? ScoreFiles.scoreURL(for: item, format: .xml), audio: nil,
-             missing: "这一首还没有谱子。")
+             missing: i18n("这一首还没有谱子。"))
     }
 
     /// 把**音频**（草稿的 flac）送进 ACE Studio —— 落成一条音频轨，给他当参考。
@@ -1254,7 +1489,7 @@ final class AppViewModel: ObservableObject {
             FileManager.default.fileExists(atPath: $0) ? URL(fileURLWithPath: $0) : nil
         }
         send(item, score: nil, audio: audio,
-             missing: "这一首还没有音频。")
+             missing: i18n("这一首还没有音频。"))
     }
 
     /// 把**拆轨的 MIDI** 送进 ACE Studio（2026-10-25 加的）。
@@ -1264,7 +1499,7 @@ final class AppViewModel: ObservableObject {
     /// MIDI 里原来的轨道名，ACE 不会自己拿去做轨道名 —— 脚本里补了这一步。
     func sendMIDIToACE(_ item: GenerationItem) {
         send(item, score: nil, midi: item.midiURL, audio: nil,
-             missing: "这一首还没有 MIDI。")
+             missing: i18n("这一首还没有 MIDI。"))
     }
 
     /// 把**拆轨的 MIDI** 送进 Live（2026-10-25 用户要的：
@@ -1276,18 +1511,18 @@ final class AppViewModel: ObservableObject {
     func sendMIDIToLive(_ item: GenerationItem) {
         guard let midi = item.midiURL else {
             transferOK = false
-            transferMessage = "这一首还没有 MIDI。"
+            transferMessage = i18n("这一首还没有 MIDI。")
             return
         }
         guard liveState == .connected else {
             transferOK = false
-            transferMessage = "先连上 Live，再把 MIDI 送过去。"
+            transferMessage = i18n("先连上 Live，再把 MIDI 送过去。")
             return
         }
         guard !transferring else { return }
         transferring = true
         transferOK = nil
-        transferMessage = "正在把 MIDI 送进 Live…"
+        transferMessage = i18n("正在把 MIDI 送进 Live…")
         Task.detached { [weak self] in
             let result = LiveTransfer.sendMIDI(midi)
             await MainActor.run {
@@ -1311,12 +1546,12 @@ final class AppViewModel: ObservableObject {
         let midi = item.midiURL
         guard audio != nil || midi != nil else {
             transferOK = false
-            transferMessage = "这一首既没有音频也没有 MIDI。"
+            transferMessage = i18n("这一首既没有音频也没有 MIDI。")
             return
         }
         transferring = true
         transferOK = nil
-        transferMessage = "正在往 Musio Studio 送…"
+        transferMessage = i18n("正在往 Musio Studio 送…")
         let title = item.title
         Task.detached { [weak self] in
             let result: MusioTransferResult
@@ -1358,7 +1593,7 @@ final class AppViewModel: ObservableObject {
         guard !transferring else { return }
         transferring = true
         transferOK = nil
-        transferMessage = "正在把 Live 里选中的 clip 送进 ACE…"
+        transferMessage = i18n("正在把 Live 里选中的 clip 送进 ACE…")
 
         Task.detached { [weak self] in
             let result = LiveClipTransfer.send()
@@ -1379,7 +1614,7 @@ final class AppViewModel: ObservableObject {
         guard !transferring else { return }
         transferring = true
         transferOK = nil
-        transferMessage = "正在让 ACE 渲染选中的轨、再送进 Live…（要等一会儿）"
+        transferMessage = i18n("正在让 ACE 渲染选中的轨、再送进 Live…（要等一会儿）")
 
         Task.detached { [weak self] in
             let result = ACEClipTransfer.send()
@@ -1405,7 +1640,7 @@ final class AppViewModel: ObservableObject {
 
         transferring = true
         transferOK = nil
-        transferMessage = "正在往 ACE Studio 送…（它没开着的话，我会先把它打开）"
+        transferMessage = i18n("正在往 ACE Studio 送…（它没开着的话，我会先把它打开）")
 
         let payload = ACEDraftTransfer.Payload(audio: audio, score: score,
                                                midi: midi, title: item.title)
@@ -1469,7 +1704,7 @@ final class AppViewModel: ObservableObject {
                 guard let self else { return }
                 if ok {
                     self.liveState = .connected
-                    self.liveMessage = "已经连着 Live 了。"
+                    self.liveMessage = i18n("已经连着 Live 了。")
                 } else {
                     self.beginLinking()
                 }
@@ -1482,9 +1717,9 @@ final class AppViewModel: ObservableObject {
         liveState = .connecting
         linkStarted = Date()
         if LiveLink.isLiveRunning() {
-            liveMessage = "正在找 Live 的桥…（第一次要等它加载控制面）"
+            liveMessage = i18n("正在找 Live 的桥…（第一次要等它加载控制面）")
         } else {
-            liveMessage = "正在打开 Live…"
+            liveMessage = i18n("正在打开 Live…")
             LiveLink.openLive()
         }
         linkTimer?.invalidate()
@@ -1516,13 +1751,13 @@ final class AppViewModel: ObservableObject {
         linkingLive = false
         if success {
             liveState = .connected
-            liveMessage = "已连上 Live。"
+            liveMessage = i18n("已连上 Live。")
         } else if running {
             liveState = .noBridge
-            liveMessage = "Live 开了，但没找到桥 —— 在 Live 的 Settings → Link, Tempo & MIDI → Control Surface 里选一次 AbletonMySongwriter。"
+            liveMessage = i18n("Live 开了，但没找到桥 —— 在 Live 的 Settings → Link, Tempo & MIDI → Control Surface 里选一次 AbletonMySongwriter。")
         } else {
             liveState = .notRunning
-            liveMessage = "Live 没打开。"
+            liveMessage = i18n("Live 没打开。")
         }
     }
 
@@ -1540,8 +1775,8 @@ final class AppViewModel: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.liveMessage = result.ok
-                    ? "已送进 Live：\(result.message)"
-                    : "没送进 Live：\(result.message)"
+                    ? i18n("已送进 Live：%@", String(describing: (result.message)))
+                    : i18n("没送进 Live：%@", String(describing: (result.message)))
             }
         }
     }
@@ -1563,8 +1798,14 @@ struct ContentView: View {
     @State private var showsMIDIRecorder = false
     /// 内嵌的 ACE Music 工作台（五线谱直接改音高 / 谱下歌词 / 移调 / Cover，2026-12-19 搬进 MIR）
     @State private var showsACEBoard = false
+    /// ACE Music 0.4.1 的新功能（2026-12-26）：Studio 分轨 / 局部改歌
+    @State private var showsStudioBoard = false
+    @State private var showsCutBoard = false
     /// ACE Music 官方提示词示例面板（2026-12-19 加）
     @State private var showsAceExamples = false
+
+    /// 欢迎窗露过没有（改界面语言会让 ContentView 重建，不能再弹）。
+    private static var didWelcomeOnce = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1580,6 +1821,11 @@ struct ContentView: View {
         .background(Palette.windowBG)
         .preferredColorScheme(.dark)
         .onAppear(perform: selfCheckIfRequested)
+        .onReceive(NotificationCenter.default.publisher(for: .mirOpenStudio)) { _ in showsStudioBoard = true }
+        .onReceive(NotificationCenter.default.publisher(for: .mirOpenAgent)) { _ in
+            AgentChatWindowController.shared.open(vm: vm)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mirOpenCut)) { _ in showsCutBoard = true }
         // 把当前表单写回信箱，等 Composer Assistant 来取（见 `BridgeInbox`）。
         // 防抖在 `scheduleBridgeWriteBack` 里 —— 连着敲字只落最后一次。
         .onChange(of: vm.form.prompt) { _, _ in vm.scheduleBridgeWriteBack() }
@@ -1597,6 +1843,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $vm.showsInstrumentPicker) { instrumentPickerPanel }
         .sheet(isPresented: $showsACEBoard) { ACEBoardSheet() }
+        .sheet(isPresented: $showsStudioBoard) {
+            StudioBoardSheet(item: vm.items.first { $0.id == vm.selectedID })
+        }
+        .sheet(isPresented: $showsCutBoard) { CutBoardSheet() }
         .sheet(isPresented: $showsAceExamples) {
             AceExamplesSheet(currentCaption: vm.form.prompt, currentLyrics: vm.form.lyrics) { caption, lyrics in
                 vm.form.prompt = caption
@@ -1666,18 +1916,25 @@ struct ContentView: View {
                            "CS_PLAY_TEST", "CS_EXPORT_SCORE", "CS_IMPORT_SCORE",
                            "CS_CONVERT_SCORE", "CS_CONVERT_TO", "CS_CONVERT_PANEL",
                            "CS_CONVERT_NOTE",
+                           "CS_ACE_PLAN", "CS_ACE_LIVE",
                            "CS_SCORE_ONLY", "CS_SCORE_THEN_SING", "CS_SCORE_PROBE",
                            "CS_MIDI_RENAME", "CS_PLAY_SCORE",
                            "CS_TRANSCRIBE_AUDIO", "CS_PLAY_SCORE_UI",
                            "CS_RENAME_TEST", "CS_SEND_TO_ACE",
                            "CS_WAVEFORM_BRIDGE", "CS_CONTRACT_MIDI", "CS_OPEN_MIDI_REC"]
         let runningOtherCheck = otherChecks.contains { env[$0] != nil }
-        if env["CS_WELCOME_ONLY"] == "1" {
-            WelcomeWindow.shared.show()
-        } else if env["CS_NO_WELCOME"] != "1", !runningOtherCheck {
-            // 让主窗口先露出来再叠上去 —— 否则启动那一下会看见它闪。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+        // 界面语言一改，ContentView 的 .id 会变 → onAppear 又跑一遍。
+        // 欢迎窗一份进程只露一次，别每换一次语言又弹它。
+        if !Self.didWelcomeOnce {
+            if env["CS_WELCOME_ONLY"] == "1" {
+                Self.didWelcomeOnce = true
                 WelcomeWindow.shared.show()
+            } else if env["CS_NO_WELCOME"] != "1", !runningOtherCheck {
+                Self.didWelcomeOnce = true
+                // 让主窗口先露出来再叠上去 —— 否则启动那一下会看见它闪。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    WelcomeWindow.shared.show()
+                }
             }
         }
 
@@ -1688,21 +1945,21 @@ struct ContentView: View {
             if let pick = vm.items.first(where: { $0.title.contains(probe) }) {
                 vm.selectedID = pick.id
                 let abc = vm.studioABC() ?? ""
-                line = "[CS] MIR Studio 取谱 —— 「\(pick.title)」 \(abc.count) 字节"
-                    + "（引擎 \(pick.request.engine)）\n"
+                line = i18n("[CS] MIR Studio 取谱 —— 「%@」 %@ 字节", String(describing: (pick.title)), String(describing: (abc.count)))
+                    + i18n("（引擎 %@）\n", String(describing: (pick.request.engine)))
             } else {
-                line = "[CS] MIR Studio 取谱 —— 列表里没有含「\(probe)」的条目\n"
+                line = i18n("[CS] MIR Studio 取谱 —— 列表里没有含「%@」的条目\n", String(describing: (probe)))
             }
             // 用 stderr 写：`print` 在重定向时有缓冲，进程被 kill 就丢了。
             FileHandle.standardError.write(Data(line.utf8))
         }
         if env["CS_STUDIO_DIR_PROBE"] == "1" {
-            let line = "[CS] MIR Studio 路径 —— " + ScoreStudioClient.shared.probePaths() + "\n"
+            let line = i18n("[CS] MIR Studio 路径 —— ") + ScoreStudioClient.shared.probePaths() + "\n"
             FileHandle.standardError.write(Data(line.utf8))
         }
         // 「最近的作品」看哪个文件夹（2026-10-25）：真写一次，把写进去的内容报出来。
         if env["CS_STUDIO_ROOT_PROBE"] == "1" {
-            let line = "[CS] MIR Studio 输出根 —— " + ScoreStudioClient.shared.probeWriteRoot() + "\n"
+            let line = i18n("[CS] MIR Studio 输出根 —— ") + ScoreStudioClient.shared.probeWriteRoot() + "\n"
             FileHandle.standardError.write(Data(line.utf8))
         }
 
@@ -1741,10 +1998,10 @@ struct ContentView: View {
             if let pick {
                 vm.selectedID = pick.id
                 let what = env["CS_SEND_WHAT"] ?? "both"
-                print("[CS] ACE 传输 —— 送「\(pick.title)」（\(what)）"
-                    + "（音频=\(pick.outputPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "无")"
-                    + " / 谱子=\(pick.scoreURL?.lastPathComponent ?? "无")"
-                    + " / MIDI=\(pick.midiURL?.lastPathComponent ?? "无")）")
+                print(i18n("[CS] ACE 传输 —— 送「%@」（%@）", String(describing: (pick.title)), String(describing: (what)))
+                    + i18n("（音频=%@", String(describing: (pick.outputPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "无")))
+                    + i18n(" / 谱子=%@", String(describing: (pick.scoreURL?.lastPathComponent ?? "无")))
+                    + i18n(" / MIDI=%@）", String(describing: (pick.midiURL?.lastPathComponent ?? "无"))))
                 switch what {
                 case "score": vm.sendScoreToACE(pick)
                 case "midi": vm.sendMIDIToACE(pick)
@@ -1763,7 +2020,7 @@ struct ContentView: View {
                         while vm.transferring, Date() < deadline {
                             try? await Task.sleep(nanoseconds: 500_000_000)
                         }
-                        print("[CS] ACE 传输结果 —— \(first)；\(vm.transferMessage)")
+                        print(i18n("[CS] ACE 传输结果 —— %@；%@", String(describing: (first)), String(describing: (vm.transferMessage))))
                     }
                     return
                 }
@@ -1773,10 +2030,10 @@ struct ContentView: View {
                     while vm.transferring, Date() < deadline {
                         try? await Task.sleep(nanoseconds: 500_000_000)
                     }
-                    print("[CS] ACE 传输结果 —— \(vm.transferMessage)")
+                    print(i18n("[CS] ACE 传输结果 —— %@", String(describing: (vm.transferMessage))))
                 }
             } else {
-                print("[CS] ACE 传输 —— 列表里没有可送的条目")
+                print(i18n("[CS] ACE 传输 —— 列表里没有可送的条目"))
             }
         }
         // 送 Live 的 MIDI：`CS_SEND_TO_LIVE=midi` + `CS_SEND_TITLE=<子串>`。
@@ -1789,18 +2046,18 @@ struct ContentView: View {
             }
             if let pick {
                 vm.selectedID = pick.id
-                print("[CS] MIDI 送 Live —— 送「\(pick.title)」"
-                    + "（MIDI=\(pick.midiURL?.lastPathComponent ?? "无")）")
+                print(i18n("[CS] MIDI 送 Live —— 送「%@」", String(describing: (pick.title)))
+                    + i18n("（MIDI=%@）", String(describing: (pick.midiURL?.lastPathComponent ?? "无"))))
                 vm.sendMIDIToLive(pick)
                 Task { @MainActor in
                     let deadline = Date().addingTimeInterval(120)
                     while vm.transferring, Date() < deadline {
                         try? await Task.sleep(nanoseconds: 500_000_000)
                     }
-                    print("[CS] MIDI 送 Live 结果 —— \(vm.transferMessage)")
+                    print(i18n("[CS] MIDI 送 Live 结果 —— %@", String(describing: (vm.transferMessage))))
                 }
             } else {
-                print("[CS] MIDI 送 Live —— 列表里没有可送的条目")
+                print(i18n("[CS] MIDI 送 Live —— 列表里没有可送的条目"))
             }
         }
         // 「文件」菜单那几条：菜单我点不动（读菜单要「辅助功能」权限，本机没给，
@@ -1839,9 +2096,9 @@ struct ContentView: View {
                 // 把"读到了什么、说了什么"打到终端 —— 卡片在界面上、终端里看不见，
                 // 而这两句正是要给人看的东西，得能核（本项目的老规矩）。
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    let read = vm.scoreReading?.summary ?? "（什么都没读出来）"
+                    let read = vm.scoreReading?.summary ?? i18n("（什么都没读出来）")
                     FileHandle.standardError.write(Data(
-                        "【导入自检】读到的：\(read)\n【导入自检】说的：\(vm.exportMessage)\n".utf8))
+                        i18n("【导入自检】读到的：%@\n【导入自检】说的：%@\n", String(describing: (read)), String(describing: (vm.exportMessage))).utf8))
                 }
             } else {
                 vm.convertImported(file)
@@ -1861,7 +2118,7 @@ struct ContentView: View {
             // 它在详情区的**最底下**、抓图看不到（窗口比内容矮，滚动条在底端），
             // 而这句正是要给人看的话 —— 得能核（2026-10-13）。
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                FileHandle.standardError.write(Data("【转换自检】\(vm.exportMessage)\n".utf8))
+                FileHandle.standardError.write(Data(i18n("【转换自检】%@\n", String(describing: (vm.exportMessage))).utf8))
             }
         }
         // 只看那个「放哪儿」的保存面板长什么样（抓图用）。
@@ -1882,7 +2139,7 @@ struct ContentView: View {
                 let source = (target == .xml) ? "abc" : "xml"
                 let text = ScoreFiles.nothingToPickText(in: url, source: source, target: target)
                 FileHandle.standardError.write(Data(
-                    "【防呆自检】要转成 \(target.label)：\(text ?? "（有得挑，不会说话）")\n".utf8))
+                    i18n("【防呆自检】要转成 %@：%@\n", String(describing: (target.label)), String(describing: (text ?? "（有得挑，不会说话）"))).utf8))
             }
         }
         // 读谱自检：给一份谱子，把读出来的东西打到终端。
@@ -1892,27 +2149,27 @@ struct ContentView: View {
         // 对不对一眼就看出来了。**出了界面之外没法验的东西，就给它一条命令行入口**
         // （本项目的既有做法，见 ROADMAP 里那一串 `CS_*` 开关）。
         if let path = env["CS_SCORE_PROBE"], !path.isEmpty {
-            var out = "\n──────── 读谱自检 ────────\n"
+            var out = i18n("\n──────── 读谱自检 ────────\n")
             do {
                 let r = try ScoreReader.read(URL(fileURLWithPath: path))
-                out += "文件：\(URL(fileURLWithPath: path).lastPathComponent)\n"
-                out += "标题：\(r.title)\n"
-                out += "作者：\(r.creators.joined(separator: " / "))\n"
-                out += "摘要：\(r.summary)\n"
+                out += i18n("文件：%@\n", String(describing: (URL(fileURLWithPath: path).lastPathComponent)))
+                out += i18n("标题：%@\n", String(describing: (r.title)))
+                out += i18n("作者：%@\n", String(describing: (r.creators.joined(separator: " / "))))
+                out += i18n("摘要：%@\n", String(describing: (r.summary)))
                 func marks(_ list: [ScoreReading.Mark]) -> String {
                     // ABC 那边没有"第几小节"（它按行给）—— 空的时候别写「第小节」这种半句话。
-                    list.map { $0.measure.isEmpty ? $0.text : "第\($0.measure)小节 \($0.text)" }
+                    list.map { $0.measure.isEmpty ? $0.text : i18n("第%@小节 %@", String(describing: ($0.measure)), String(describing: ($0.text))) }
                         .joined(separator: "；")
                 }
-                out += "速度：\(marks(r.tempoMarks))\n"
-                out += "拍号：\(marks(r.timeMarks))\n"
-                out += "调号：\(marks(r.keyMarks))\n"
-                out += "和弦：\(r.chords.count) 个 —— \(r.chords.prefix(12).joined(separator: " "))\n"
-                out += "文字标记：\(marks(r.cueMarks))\n"
-                out += "歌词：\(r.lyricLines.count) 行 / \(r.lyricCount) 字\n"
+                out += i18n("速度：%@\n", String(describing: (marks(r.tempoMarks))))
+                out += i18n("拍号：%@\n", String(describing: (marks(r.timeMarks))))
+                out += i18n("调号：%@\n", String(describing: (marks(r.keyMarks))))
+                out += i18n("和弦：%@ 个 —— %@\n", String(describing: (r.chords.count)), String(describing: (r.chords.prefix(12).joined(separator: " "))))
+                out += i18n("文字标记：%@\n", String(describing: (marks(r.cueMarks))))
+                out += i18n("歌词：%@ 行 / %@ 字\n", String(describing: (r.lyricLines.count)), String(describing: (r.lyricCount)))
                 for line in r.lyricLines { out += "    \(line)\n" }
             } catch {
-                out += "读不出来：\(error.localizedDescription)\n"
+                out += i18n("读不出来：%@\n", String(describing: (error.localizedDescription)))
             }
             out += "──────────────────────────\n"
             FileHandle.standardError.write(Data(out.utf8))
@@ -1923,18 +2180,18 @@ struct ContentView: View {
         // 一个字节算错整份 MIDI 就打不开了 —— 而这种错在界面上看不出来，
         // 只有拖进 DAW 才发现。所以给它一条命令行入口，跑一次就知道。
         if let path = env["CS_MIDI_RENAME"], !path.isEmpty {
-            var out = "\n──────── MIDI 补名自检 ────────\n"
+            var out = i18n("\n──────── MIDI 补名自检 ────────\n")
             let url = URL(fileURLWithPath: path)
             do {
                 let names = try MIDITrackNames.annotate(url)
-                out += "文件：\(url.lastPathComponent)\n"
-                out += "有声部的轨：\(names.count) 条\n"
+                out += i18n("文件：%@\n", String(describing: (url.lastPathComponent)))
+                out += i18n("有声部的轨：%@ 条\n", String(describing: (names.count)))
                 // 文件里写英文、界面说中文 —— 两样都打出来，一眼能核对
                 for (index, name) in names.enumerated() {
                     out += "    \(index + 1). \(name.english) ／ \(name.chinese)\n"
                 }
             } catch {
-                out += "没改成：\(error.localizedDescription)\n"
+                out += i18n("没改成：%@\n", String(describing: (error.localizedDescription)))
             }
             out += "────────────────────────────\n"
             FileHandle.standardError.write(Data(out.utf8))
@@ -1944,24 +2201,24 @@ struct ContentView: View {
         // 判据（人听之前先看数）：音符数、声部数、时长、速度，以及 wav 真的写出来了。
         // 产物路径用 `CS_PLAY_OUT` 指定，不指定就落在临时目录。
         if let path = env["CS_PLAY_SCORE"], !path.isEmpty {
-            var out = "\n──────── 照谱奏自检 ────────\n"
+            var out = i18n("\n──────── 照谱奏自检 ────────\n")
             do {
                 let score = try ScorePlayer.load(URL(fileURLWithPath: path))
-                out += "文件：\(URL(fileURLWithPath: path).lastPathComponent)\n"
-                out += "摘要：\(score.summary)\n"
-                out += "声部：\(score.parts.map { $0.name.isEmpty ? "（无名）" : $0.name }.joined(separator: " / "))\n"
-                out += "音色号：\(score.parts.map { String($0.program) }.joined(separator: ", "))\n"
+                out += i18n("文件：%@\n", String(describing: (URL(fileURLWithPath: path).lastPathComponent)))
+                out += i18n("摘要：%@\n", String(describing: (score.summary)))
+                out += i18n("声部：%@\n", String(describing: (score.parts.map { $0.name.isEmpty ? "（无名）" : $0.name }.joined(separator: " / "))))
+                out += i18n("音色号：%@\n", String(describing: (score.parts.map { String($0.program) }.joined(separator: ", "))))
                 let destination = env["CS_PLAY_OUT"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
-                    ?? FileManager.default.temporaryDirectory.appendingPathComponent("照谱奏自检.wav")
+                    ?? FileManager.default.temporaryDirectory.appendingPathComponent(i18n("照谱奏自检.wav"))
                 let began = Date()
                 try ScorePlayer.render(score, to: destination)
                 let elapsed = Date().timeIntervalSince(began)
                 let attributes = try? FileManager.default.attributesOfItem(atPath: destination.path)
                 let size = (attributes?[.size] as? Int) ?? 0
-                out += "渲染：\(String(format: "%.1f", elapsed)) 秒，wav \(size) 字节\n"
-                out += "产物：\(destination.path)\n"
+                out += i18n("渲染：%@ 秒，wav %@ 字节\n", String(describing: (String(format: "%.1f", elapsed))), String(describing: (size)))
+                out += i18n("产物：%@\n", String(describing: (destination.path)))
             } catch {
-                out += "没奏成：\(error.localizedDescription)\n"
+                out += i18n("没奏成：%@\n", String(describing: (error.localizedDescription)))
             }
             out += "────────────────────────────\n"
             FileHandle.standardError.write(Data(out.utf8))
@@ -1979,7 +2236,7 @@ struct ContentView: View {
                                wantScore: mode != "midi",
                                wantMIDI: mode != "score")
             pollUntilDone(maxSeconds: 600) { vm.transcribeBusy } onDone: {
-                let out = "\n【听写自检】\(vm.transcribeStatus)\n"
+                let out = i18n("\n【听写自检】%@\n", String(describing: (vm.transcribeStatus)))
                 FileHandle.standardError.write(Data(out.utf8))
                 exit(0)
             }
@@ -1988,8 +2245,8 @@ struct ContentView: View {
         if let path = env["CS_PLAY_SCORE_UI"], !path.isEmpty {
             vm.playScore(at: URL(fileURLWithPath: path))
             pollUntilDone(maxSeconds: 300) { vm.playBusy } onDone: {
-                let out = "\n【照谱奏·界面自检】\(vm.playStatus)\n"
-                    + "产物：\(vm.playOutput?.path ?? "（没有）")\n"
+                let out = i18n("\n【照谱奏·界面自检】%@\n", String(describing: (vm.playStatus)))
+                    + i18n("产物：%@\n", String(describing: (vm.playOutput?.path ?? "（没有）")))
                 FileHandle.standardError.write(Data(out.utf8))
                 exit(0)
             }
@@ -2009,11 +2266,11 @@ struct ContentView: View {
                 vm.pickedInstruments = Set(wanted)
                 vm.retranscribeMIDIWithPicked()
                 pollUntilDone(maxSeconds: 600) { vm.retranscribeBusy } onDone: {
-                    let out = "\n【改乐器自检】\n"
-                        + "第一次：\(first)\n"
-                        + "它听到的（英文键）：\(heard)\n"
-                        + "点名重拆：\(wanted.isEmpty ? "（不点名）" : wanted.joined(separator: ","))\n"
-                        + "重拆后：\(vm.transcribeStatus)\n"
+                    let out = i18n("\n【改乐器自检】\n")
+                        + i18n("第一次：%@\n", String(describing: (first)))
+                        + i18n("它听到的（英文键）：%@\n", String(describing: (heard)))
+                        + i18n("点名重拆：%@\n", String(describing: (wanted.isEmpty ? "（不点名）" : wanted.joined(separator: ","))))
+                        + i18n("重拆后：%@\n", String(describing: (vm.transcribeStatus)))
                     FileHandle.standardError.write(Data(out.utf8))
                     // 抓图用：CS_RENAME_PICKER=1 把勾选小窗也打开；CS_RENAME_HOLD=秒数 停住再看
                     if env["CS_RENAME_PICKER"] == "1" {
@@ -2033,11 +2290,11 @@ struct ContentView: View {
         //   CS_WAVEFORM_BRIDGE=<文件>  把那个文件当成拆轨 MIDI 送一遍
         // 验的是复制、命名、打开访达，以及回报那句话写对没有。
         if let path = env["CS_WAVEFORM_BRIDGE"], !path.isEmpty {
-            let result = WaveformBridge.send(title: "自检-桥",
+            let result = WaveformBridge.send(title: i18n("自检-桥"),
                                              audio: nil,
                                              midi: URL(fileURLWithPath: path))
-            let out = "\n【Waveform 桥自检】\(result.ok ? "成功" : "失败")：\(result.message)\n"
-                + "文件夹：\(WaveformBridge.folder.path)\n"
+            let out = i18n("\n【Waveform 桥自检】%@：%@\n", String(describing: (result.ok ? "成功" : "失败")), String(describing: (result.message)))
+                + i18n("文件夹：%@\n", String(describing: (WaveformBridge.folder.path)))
             FileHandle.standardError.write(Data(out.utf8))
             exit(0)
         }
@@ -2050,7 +2307,7 @@ struct ContentView: View {
             // 自检只需要一条十几秒的配乐：验的是「界面 → stable_audio_adapter.sh →
             // Stable Audio → 音频回到列表」这条线通不通，不是音质（音质由人听）。
             if env["CS_AUTORUN"] == "1" {
-                vm.form.prompt = "深夜小巷里的暴雨，远处偶尔一声闷雷"
+                vm.form.prompt = i18n("深夜小巷里的暴雨，远处偶尔一声闷雷")
                 vm.form.duration = 15
                 // 自检要看的是"这一趟"从描述起的名字，别沿用上一首存的旧名。
                 vm.form.lyrics = "[Instrumental]"
@@ -2063,7 +2320,7 @@ struct ContentView: View {
             // 验的不是音质（音质由人听）。
             if env["CS_AUTORUN"] == "1" {
                 vm.form.prompt = "pop,female vocal,piano,90 bpm"
-                vm.form.lyrics = "[Verse]\n这是自检用的两句词\n唱到这里就停\n"
+                vm.form.lyrics = i18n("[Verse]\n这是自检用的两句词\n唱到这里就停\n")
                 vm.form.duration = 30
                 vm.form.title = ""
             }
@@ -2077,7 +2334,7 @@ struct ContentView: View {
             // 否则给手册拍图会拍到一段假歌词。
             if env["CS_AUTORUN"] == "1" || env["CS_SCORE_ONLY"] == "1" || env["CS_SCORE_THEN_SING"] == "1" {
                 vm.form.prompt = "warm piano, soft female vocal, 88 BPM"
-                vm.form.lyrics = "[Verse]\n这是自检用的两句词\n唱到这里就停\n"
+                vm.form.lyrics = i18n("[Verse]\n这是自检用的两句词\n唱到这里就停\n")
             }
         }
         // 自检想验"自己的歌词"时（例如中文段标自动转英文），用它顶掉上面那段示例词。
@@ -2099,10 +2356,10 @@ struct ContentView: View {
             // 平常自检用最短的两句就够了（跑得快，验的是链路不是内容）。
             if env["CS_DEMO"] == "1" {
                 vm.form.prompt = "warm piano, soft female vocal, 88 BPM"
-                vm.form.lyrics = "[Verse]\n示例作品\n我数着回家的方向\n\n[Chorus]\n晚风替我唱\n那首没写完的歌\n"
+                vm.form.lyrics = i18n("[Verse]\n示例作品\n我数着回家的方向\n\n[Chorus]\n晚风替我唱\n那首没写完的歌\n")
             } else {
                 vm.form.prompt = "warm piano, soft female vocal, 88 BPM"
-                vm.form.lyrics = "[Verse]\n这是自检用的两句词\n唱到这里就停\n"
+                vm.form.lyrics = i18n("[Verse]\n这是自检用的两句词\n唱到这里就停\n")
             }
             vm.autoSingAfterScore = env["CS_SCORE_THEN_SING"] == "1"
             guard !vm.isRunning else { return }
@@ -2123,6 +2380,89 @@ struct ContentView: View {
             vm.contractFrom(midi: URL(fileURLWithPath: midiPath))
             return
         }
+        // ACE Music Flash 的 plan 自检（2026-12-20）
+        //   CS_ACE_PLAN=1           填好描述/歌词 → 按「预览 plan」→ 打印方案各字段 → 退出
+        //   CS_ACE_PLAN_GENERATE=1  预览完改成 88 / A minor / 3 拍 → 按「生成」→ 等出歌 → 退出
+        //   CS_ACE_PLAN_HOLD=秒     成功后停住（抓界面图用）
+        if env["CS_ACE_PLAN"] == "1" {
+            vm.engine = .aceMusic
+            vm.form.prompt = "upbeat city pop, bright female vocal, 112 BPM"
+            vm.form.lyrics = "[Verse]\nNeon on the water\nStay a little longer"
+            vm.form.duration = 30
+            vm.form.seed = 12345
+            vm.previewAcePlan()
+            pollUntilDone(maxSeconds: 300) { vm.acePlanBusy } onDone: {
+                let line = i18n("\n【ACE plan 自检】\n")
+                    + i18n("状态：%@\n", String(describing: (vm.acePlanMessage)))
+                    + i18n("BPM=%@ 调=%@", String(describing: (vm.form.bpm.map(String.init) ?? "（空）")), String(describing: (vm.form.keyscale)))
+                    + i18n(" 拍号=%@ 语言=%@", String(describing: (vm.form.timeSignature)), String(describing: (vm.form.language)))
+                    + i18n(" 描述=%@\n", String(describing: (vm.form.planCaption.prefix(80))))
+                FileHandle.standardError.write(Data(line.utf8))
+                guard env["CS_ACE_PLAN_GENERATE"] == "1" else {
+                    let hold = Int(env["CS_ACE_PLAN_HOLD"] ?? "0") ?? 0
+                    if hold > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(hold)) { exit(0) }
+                    } else { exit(0) }
+                    return
+                }
+                vm.form.bpm = 88
+                vm.form.keyscale = "A minor"
+                vm.form.timeSignature = "3"
+                vm.form.language = "en"
+                vm.generate()
+                pollUntilDone(maxSeconds: 900) { vm.isRunning } onDone: {
+                    let item = vm.items.first { $0.id == vm.selectedID }
+                    let done = i18n("\n【ACE plan 自检·生成完】\n")
+                        + i18n("state=%@", String(describing: (item?.state ?? "（没找到条目）")))
+                        + i18n(" output=%@\n", String(describing: (item?.outputPath ?? "（无）")))
+                    FileHandle.standardError.write(Data(done.utf8))
+                    exit(0)
+                }
+            }
+            return
+        }
+        // 边生成边听的界面自检（2026-12-20）：
+        //   CS_ACE_LIVE=1  用 ACE Music 出一首 30 秒的歌，等第一段音频可听 →
+        //                  「点」播放键 → 每秒打一次：能听几秒 / 已放几秒 / 是否在等下一段 →
+        //                  一直放到结尾，live 状态收掉、退出码 0。
+        if env["CS_ACE_LIVE"] == "1" {
+            vm.engine = .aceMusic
+            vm.form.prompt = "upbeat city pop, bright female vocal, 112 BPM"
+            vm.form.lyrics = "[Verse]\nNeon on the water\nStay a little longer"
+            vm.form.duration = 30
+            vm.form.seed = 12345
+            vm.generate()
+            pollUntilDone(maxSeconds: 300) { vm.liveReadySeconds <= 0 && vm.isRunning } onDone: {
+                let first = i18n("\n【ACE live 自检】能听 %@ 秒，", String(describing: (String(format: "%.1f", vm.liveReadySeconds))))
+                    + "playing=\(vm.livePlaying) live=\(vm.liveItemID != nil)\n"
+                FileHandle.standardError.write(Data(first.utf8))
+                guard vm.liveReadySeconds > 0, let item = vm.items.first(where: { $0.id == vm.liveItemID }) else {
+                    FileHandle.standardError.write(Data(i18n("【ACE live 自检】没等到可听的音频\n").utf8))
+                    exit(1)
+                }
+                vm.togglePlay(item)
+                var sawWaiting = false
+                Task { @MainActor in
+                    var t = 0
+                    while t < 40 && vm.liveItemID != nil {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        t += 1
+                        if vm.liveWaiting { sawWaiting = true }
+                        let line = "t=\(t) frontier=\(String(format: "%.1f", vm.liveReadySeconds))"
+                            + " played=\(String(format: "%.1f", vm.livePlayedSeconds))"
+                            + " playing=\(vm.livePlaying) waiting=\(vm.liveWaiting)"
+                            + " running=\(vm.isRunning) msg=\(vm.liveAudioMessage) "
+                            + vm.liveDebugSummary + "\n"
+                        FileHandle.standardError.write(Data(line.utf8))
+                    }
+                    let done = i18n("\n【ACE live 自检】finished live=%@", String(describing: (vm.liveItemID == nil)))
+                        + " sawWaiting=\(sawWaiting) played=\(String(format: "%.1f", vm.livePlayedSeconds))\n"
+                    FileHandle.standardError.write(Data(done.utf8))
+                    exit(vm.liveItemID == nil ? 0 : 2)
+                }
+            }
+            return
+        }
         guard env["CS_AUTORUN"] == "1" else { return }
         guard !vm.isRunning else { return }
         vm.generate()
@@ -2137,7 +2477,7 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
-                    Text("新写一首").font(.system(size: 15, weight: .medium))
+                    Text(i18n("新写一首")).font(.system(size: 15, weight: .medium))
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
@@ -2152,7 +2492,7 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "music.note.list")
-                    Text("MusicXML → 简谱").font(.system(size: 13, weight: .medium))
+                    Text(i18n("MusicXML → 简谱")).font(.system(size: 13, weight: .medium))
                 }
                 .foregroundStyle(Palette.textPrimary)
                 .frame(maxWidth: .infinity)
@@ -2164,7 +2504,7 @@ struct ContentView: View {
             .padding(.bottom, 8)
 
             if vm.items.isEmpty {
-                Text("还没有曲子。\n在右边填好，按「生成」。")
+                Text(i18n("还没有曲子。\n在右边填好，按「生成」。"))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.textSecondary)
                     .multilineTextAlignment(.center)
@@ -2202,7 +2542,7 @@ struct ContentView: View {
                     .lineLimit(1)
                     .foregroundStyle(selected ? Palette.textPrimary : Palette.textSecondary)
                 Spacer(minLength: 0)
-                if item.isFinished {
+                if item.isFinished || (vm.liveItemID == item.id && vm.liveReadySeconds > 0) {
                     Image(systemName: "play.circle.fill")
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.accent)
@@ -2236,13 +2576,13 @@ struct ContentView: View {
     @ViewBuilder
     private func menu(for item: GenerationItem) -> some View {
         if item.isFinished {
-            Button("在文件夹中显示") { vm.revealOutput(for: item) }
+            Button(i18n("在文件夹中显示")) { vm.revealOutput(for: item) }
         }
-        Button("打开输出文件夹") { vm.openOutputFolder() }
+        Button(i18n("打开输出文件夹")) { vm.openOutputFolder() }
 
         if item.isFinished {
             Divider()
-            Button(vm.playingID == item.id ? "停止试听" : "试听") {
+            Button(vm.playingID == item.id ? i18n("停止试听") : i18n("试听")) {
                 // 先选中再播：否则播放条显示的是另一首，两处对不上
                 vm.select(item)
                 vm.togglePlay(item)
@@ -2250,10 +2590,10 @@ struct ContentView: View {
             Divider()
             // ★ 弹保存框要**等菜单收完**再弹。在菜单动作里直接 runModal，
             //   菜单还没消失就冒出个模态窗，会卡在那儿（macOS 上的老毛病）。
-            Button("导出为 MP3…") {
+            Button(i18n("导出为 MP3…")) {
                 DispatchQueue.main.async { vm.export(item, as: .mp3) }
             }
-            Button("导出为 WAV…") {
+            Button(i18n("导出为 WAV…")) {
                 DispatchQueue.main.async { vm.export(item, as: .wav) }
             }
         }
@@ -2334,7 +2674,7 @@ struct ContentView: View {
                             .foregroundStyle(vm.playBusy ? Palette.textSecondary : Palette.accent)
                             .fixedSize(horizontal: false, vertical: true)
                         if let output = vm.playOutput, !vm.playBusy {
-                            Button("在访达里看看") {
+                            Button(i18n("在访达里看看")) {
                                 NSWorkspace.shared.activateFileViewerSelecting([output])
                             }
                             .buttonStyle(.plain)
@@ -2344,12 +2684,12 @@ struct ContentView: View {
                     }
                 }
                 if vm.engine.usesLyrics {
-                    labeled("歌词") {
+                    labeled(i18n("歌词")) {
                         VStack(alignment: .leading, spacing: 8) {
                             editor(text: $vm.form.lyrics, height: 128, placeholder: "[Instrumental]")
                                 .disabled(isInstrumentalMode)
                                 .opacity(isInstrumentalMode ? 0.45 : 1)
-                            Toggle("纯器乐（不唱，只出伴奏）", isOn: Binding(
+                            Toggle(i18n("纯器乐（不唱，只出伴奏）"), isOn: Binding(
                                 get: { isInstrumentalMode },
                                 set: { on in
                                     if on {
@@ -2363,7 +2703,7 @@ struct ContentView: View {
                                 .font(.system(size: 13))
                                 .toggleStyle(.checkbox)
                             if isInstrumentalMode {
-                                Text("歌词锁住了。关掉这个勾，就能重新写词。")
+                                Text(i18n("歌词锁住了。关掉这个勾，就能重新写词。"))
                                     .font(.system(size: 11))
                                     .foregroundStyle(Palette.textSecondary)
                             }
@@ -2372,14 +2712,14 @@ struct ContentView: View {
                 } else {
                     // Stable Audio 没有人声。框留着只会让人以为"填了却没生效"，
                     // 所以干脆不摆框，把这件事说在明面上（2026-11-10）。
-                    labeled("歌词") {
-                        Text("这一台不唱词 —— 它只按下面的「风格」写音乐。想让人唱，把上面的模型切回 YuE2。")
+                    labeled(i18n("歌词")) {
+                        Text(i18n("这一台不唱词 —— 它只按下面的「风格」写音乐。想让人唱，把上面的模型切回 YuE2。"))
                             .font(.system(size: 12))
                             .foregroundStyle(Palette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                labeled("风格") {
+                labeled(i18n("风格")) {
                     editor(text: $vm.form.prompt, height: 88,
                            placeholder: "An upbeat electronic instrumental track featuring synthesizer and drum machine.")
                 }
@@ -2432,69 +2772,78 @@ struct ContentView: View {
     /// 选音频、`importScore()`、歌词框。这里只是把它们摆到明面上。
     /// 「看乐谱」只在服务给回了谱子之后出现（没有谱子时不摆一个按不动的按钮）。
     private var workflowButtons: some View {
-        HStack(spacing: 8) {
+        WrappingHStack(spacing: 8) {
             // 「契约版」（2026-11-08）：选一份 MIDI → 一条器乐线 → 出器乐版本。
             // 用户定的口径：对外就叫「契约版」；定义是「给器乐版本定旋律」，不是干预伴奏。
-            entryButton("器乐版", icon: "signature", busy: vm.isRunning) {
+            entryButton(i18n("器乐版"), icon: "signature", busy: vm.isRunning) {
                 vm.pickMIDIForContract()
             }
             // 「录 MIDI」（2026-11-08）：接键盘弹一段器乐草稿，弹完直接交给器乐版。
             // 用户要的是"不要挑音色库，就用默认的通用音色" —— 所以里面固定大钢琴。
-            entryButton("录 MIDI", icon: "record.circle", busy: false) {
+            entryButton(i18n("录 MIDI"), icon: "record.circle", busy: false) {
                 showsMIDIRecorder = true
             }
-            entryButton("上传音频", icon: "waveform", busy: vm.transcribeBusy) {
+            entryButton(i18n("上传音频"), icon: "waveform", busy: vm.transcribeBusy) {
                 vm.importAudioForCover()
             }
-            entryButton("导入 MusicXML", icon: "doc.badge.plus", busy: vm.ss2Busy) {
+            entryButton(i18n("导入 MusicXML"), icon: "doc.badge.plus", busy: vm.ss2Busy) {
                 vm.importScore()
             }
-            entryButton("输入歌词", icon: "text.cursor", busy: false) {
+            entryButton(i18n("输入歌词"), icon: "text.cursor", busy: false) {
                 showsLyricsEditor = true
             }
             // 「扒歌词」（2026-10-27）：音频进来，文字出去。
             // 和「上传音频」并列 —— 一个要谱，一个要词，都是把音频变成能改的材料。
-            entryButton("扒歌词", icon: "text.quote", busy: vm.lyricsBusy) {
+            entryButton(i18n("扒歌词"), icon: "text.quote", busy: vm.lyricsBusy) {
                 vm.pickAudioForLyrics()
             }
             // 「对齐时间」（2026-10-27）：词改对了之后，再打一遍时间轴。
-            entryButton("按词对时间", icon: "clock", busy: vm.alignBusy) {
+            entryButton(i18n("按词对时间"), icon: "clock", busy: vm.alignBusy) {
                 vm.realignLyrics()
             }
             // 「谱子出声」（2026-10-24）：照谱奏，不进模型。
             // 和「生成」分开放 —— 一个把谱面原样发成声音，一个让模型照谱唱，两件事。
-            entryButton("谱子出声", icon: "speaker.wave.2", busy: vm.playBusy) {
+            entryButton(i18n("谱子出声"), icon: "speaker.wave.2", busy: vm.playBusy) {
                 vm.playScoreFile()
             }
             // 「挂 LoRA」（2026-10-24）：mlx-Yue 升级后多出来的能力。
             // 它改的是**唱法 / 音色**，不是咬字 —— 挂着的时候按钮上直接写文件名，
             // 免得人忘了自己挂着什么。
             entryButton(vm.form.loraPath.isEmpty
-                        ? "挂 LoRA"
+                        ? i18n("挂 LoRA")
                         : "LoRA：\(URL(fileURLWithPath: vm.form.loraPath).lastPathComponent)",
                         icon: "wand.and.stars", busy: vm.loraBusy) {
                 vm.pickLoRA()
             }
             if !vm.form.loraPath.isEmpty {
-                entryButton("不挂", icon: "xmark.circle", busy: false) {
+                entryButton(i18n("不挂"), icon: "xmark.circle", busy: false) {
                     vm.form.loraPath = ""
                     vm.form.loraScale = 1.0
                 }
             }
             // 「换嗓子」（2026-10-25）：先出一首歌，再用一段录音把嗓子换掉。
             // 跟「生成」是前后两段 —— 所以它开一个小窗，不占生成那条路的位置。
-            entryButton("换嗓子", icon: "person.wave.2", busy: false) {
+            entryButton(i18n("换嗓子"), icon: "person.wave.2", busy: false) {
                 showsVoiceSwap = true
             }
             if !vm.ss2RepairedABC.isEmpty {
-                entryButton("看乐谱", icon: "music.note.list", busy: false) {
+                entryButton(i18n("看乐谱"), icon: "music.note.list", busy: false) {
                     vm.ss2ShowsPanel = true
                 }
             }
-            entryButton("ACE 工作台 · 改谱", icon: "music.note.list", busy: false) {
+            entryButton(i18n("ACE 工作台 · 改谱"), icon: "music.note.list", busy: false) {
                 showsACEBoard = true
             }
-            entryButton("送到 MIR Studio", icon: "paintbrush.pointed", busy: false) {
+            entryButton(i18n("Studio 分轨"), icon: "square.stack.3d.up", busy: false) {
+                showsStudioBoard = true
+            }
+            entryButton(i18n("接入智能体 · 聊天"), icon: "bubble.left.and.bubble.right", busy: false) {
+                AgentChatWindowController.shared.open(vm: vm)
+            }
+            entryButton(i18n("局部改歌"), icon: "scissors", busy: false) {
+                showsCutBoard = true
+            }
+            entryButton(i18n("送到 MIR Studio"), icon: "paintbrush.pointed", busy: false) {
                 vm.sendToScoreStudio()
             }
             if !vm.studioMessage.isEmpty {
@@ -2503,7 +2852,6 @@ struct ContentView: View {
                     .foregroundStyle(Palette.textSecondary)
                     .lineLimit(2)
             }
-            Spacer()
         }
     }
 
@@ -2530,9 +2878,9 @@ struct ContentView: View {
     private var scoreEditPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("乐谱").font(.system(size: 15, weight: .semibold))
+                Text(i18n("乐谱")).font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Text("手写和弦不会被 AI 改写；这里动的是送唱的旋律")
+                Text(i18n("手写和弦不会被 AI 改写；这里动的是送唱的旋律"))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary)
             }
@@ -2548,7 +2896,7 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .frame(minHeight: 300)
             HStack(spacing: 10) {
-                Text("速度").font(.system(size: 12))
+                Text(i18n("速度")).font(.system(size: 12))
                 TextField("", value: Binding(
                     get: { vm.form.bpm ?? 0 },
                     set: { vm.form.bpm = $0 > 0 ? $0 : nil }
@@ -2556,22 +2904,22 @@ struct ContentView: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 80)
                 Text("BPM").font(.system(size: 11)).foregroundStyle(Palette.textSecondary)
-                Text("移调").font(.system(size: 12))
+                Text(i18n("移调")).font(.system(size: 12))
                 TextField("", value: $vm.ss2Transpose, format: .number)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 60)
-                Text("半音（还没接到引擎，先不生效）")
+                Text(i18n("半音（还没接到引擎，先不生效）"))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary)
                 Spacer()
             }
             HStack {
-                Text("条件 JSON 是另一条通道，不塞进 ABC 注释")
+                Text(i18n("条件 JSON 是另一条通道，不塞进 ABC 注释"))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary)
                 Spacer()
-                Button("取消") { vm.ss2ShowsPanel = false }
-                Button("保存并接上") { vm.saveEditedScore() }
+                Button(i18n("取消")) { vm.ss2ShowsPanel = false }
+                Button(i18n("保存并接上")) { vm.saveEditedScore() }
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -2593,7 +2941,7 @@ struct ContentView: View {
                 vm.pickedInstruments = Set(vm.lastMIDIInstruments)
                 vm.showsInstrumentPicker = true
             } label: {
-                Label("它听错了？改改乐器", systemImage: "slider.horizontal.3")
+                Label(i18n("它听错了？改改乐器"), systemImage: "slider.horizontal.3")
                     .font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(.plain)
@@ -2602,7 +2950,7 @@ struct ContentView: View {
 
             if vm.retranscribeBusy {
                 ProgressView().controlSize(.small)
-                Text("重拆中…")
+                Text(i18n("重拆中…"))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary)
             } else {
@@ -2619,9 +2967,9 @@ struct ContentView: View {
     private var midiRenameHint: String {
         let names = vm.lastMIDIInstruments.map { MuScriptorInstrumentCatalog.chinese(for: $0) }
         guard !names.isEmpty else {
-            return "这次没听出确定的乐器；可以点名，让它只出你指定的那几样"
+            return i18n("这次没听出确定的乐器；可以点名，让它只出你指定的那几样")
         }
-        return "这次听到：" + names.joined(separator: "、") + "（可点名再拆一遍）"
+        return i18n("这次听到：") + names.joined(separator: "、") + i18n("（可点名再拆一遍）")
     }
 
     /// 乐器勾选小窗。
@@ -2632,8 +2980,8 @@ struct ContentView: View {
     /// 最后一句是老实交代：表里没有中国民族乐器。不给希望，也不藏着。
     private var instrumentPickerPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("改改乐器").font(.system(size: 15, weight: .semibold))
-            Text("勾上的才会出；漏勾那样就没有。一个都不勾 = 让它自己判断（跟刚才一样）。")
+            Text(i18n("改改乐器")).font(.system(size: 15, weight: .semibold))
+            Text(i18n("勾上的才会出；漏勾那样就没有。一个都不勾 = 让它自己判断（跟刚才一样）。"))
                 .font(.system(size: 12))
                 .foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2659,19 +3007,19 @@ struct ContentView: View {
             }
             .frame(maxHeight: 380)
 
-            Text("这张表里没有中国民族乐器（古筝、琵琶、二胡）—— 遇到民乐，它会归到最近的西洋音色上，点名也改不了这一点。")
+            Text(i18n("这张表里没有中国民族乐器（古筝、琵琶、二胡）—— 遇到民乐，它会归到最近的西洋音色上，点名也改不了这一点。"))
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 10) {
-                Button("一个都不勾") { vm.pickedInstruments = [] }
-                Text("已勾 \(vm.pickedInstruments.count) 样")
+                Button(i18n("一个都不勾")) { vm.pickedInstruments = [] }
+                Text(i18n("已勾 %@ 样", String(describing: (vm.pickedInstruments.count))))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary)
                 Spacer()
-                Button("算了") { vm.showsInstrumentPicker = false }
-                Button("按这些重拆") { vm.retranscribeMIDIWithPicked() }
+                Button(i18n("算了")) { vm.showsInstrumentPicker = false }
+                Button(i18n("按这些重拆")) { vm.retranscribeMIDIWithPicked() }
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -2693,14 +3041,14 @@ struct ContentView: View {
     /// 「输入歌词」的小窗。用的还是同一份 `form.lyrics`，跟主界面不分家。
     private var lyricsEditorPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("歌词").font(.system(size: 15, weight: .semibold))
-            Text("写在这里，跟主界面的歌词框是同一份。")
+            Text(i18n("歌词")).font(.system(size: 15, weight: .semibold))
+            Text(i18n("写在这里，跟主界面的歌词框是同一份。"))
                 .font(.system(size: 12))
                 .foregroundStyle(Palette.textSecondary)
             editor(text: $vm.form.lyrics, height: 360, placeholder: "[Instrumental]")
             HStack {
                 Spacer()
-                Button("好了") { showsLyricsEditor = false }
+                Button(i18n("好了")) { showsLyricsEditor = false }
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -2713,11 +3061,11 @@ struct ContentView: View {
     private var aceButtons: some View {
         let item = vm.items.first { $0.id == vm.selectedID }
         return HStack(spacing: 8) {
-            aceButton("谱子 → ACE", systemImage: "music.note.list",
+            aceButton(i18n("谱子 → ACE"), systemImage: "music.note.list",
                       enabled: hasScore(item)) {
                 if let item { vm.sendScoreToACE(item) }
             }
-            aceButton("音频 → ACE", systemImage: "waveform",
+            aceButton(i18n("音频 → ACE"), systemImage: "waveform",
                       enabled: hasAudio(item)) {
                 if let item { vm.sendAudioToACE(item) }
             }
@@ -2731,13 +3079,13 @@ struct ContentView: View {
             }
             // 「Live 选中 → ACE」（2026-10-18）：送的是 Live 里选中的那一段，
             // 不是列表里的这一首 —— 分轨后的音频、或转好的 MIDI 都走这里。
-            aceButton("Live 选中 → ACE", systemImage: "arrow.right.doc.on.clipboard",
+            aceButton(i18n("Live 选中 → ACE"), systemImage: "arrow.right.doc.on.clipboard",
                       enabled: vm.liveState == .connected && !vm.transferring) {
                 vm.sendLiveClipToACE()
             }
             // 「ACE 选中 → Live」（2026-10-18）：反过来把 ACE 里选中的轨渲染出来送 Live。
             // 「在 Live 里分音轨是不要钱的」—— 所以这方向也得通。
-            aceButton("ACE 选中 → Live", systemImage: "arrow.left.doc.on.clipboard",
+            aceButton(i18n("ACE 选中 → Live"), systemImage: "arrow.left.doc.on.clipboard",
                       enabled: vm.liveState == .connected && !vm.transferring) {
                 vm.sendACEClipToLive()
             }
@@ -2752,7 +3100,7 @@ struct ContentView: View {
             // 「送到 Waveform」（2026-10-29）：接免费 DAW 的交接。
             // **有音频或拆轨 MIDI 才出现** —— 什么都没有就不占这个位置。
             if let item, hasAudio(item) || item.midiURL != nil {
-                aceButton("送到 Waveform", systemImage: "square.and.arrow.up.on.square",
+                aceButton(i18n("送到 Waveform"), systemImage: "square.and.arrow.up.on.square",
                           enabled: true) {
                     vm.sendToWaveform(item)
                 }
@@ -2786,9 +3134,9 @@ struct ContentView: View {
         let connected = vm.liveState == .connected
         let title: String = {
             switch vm.liveState {
-            case .connected: return "Live 已连"
-            case .connecting: return "正在连…"
-            default: return "连 Live"
+            case .connected: return i18n("Live 已连")
+            case .connecting: return i18n("正在连…")
+            default: return i18n("连 Live")
             }
         }()
         return Button {
@@ -2812,8 +3160,8 @@ struct ContentView: View {
         .disabled(vm.liveState == .connecting)
         .fixedSize()
         .help(connected
-              ? "已经连着 Ableton Live"
-              : "打开 Ableton Live 并连接（没开着的话会先打开它）")
+              ? i18n("已经连着 Ableton Live")
+              : i18n("打开 Ableton Live 并连接（没开着的话会先打开它）"))
     }
 
     private var liveMessageColor: Color {
@@ -2851,7 +3199,7 @@ struct ContentView: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: systemImage).font(.system(size: 10))
-                Text(vm.transferring ? "正在送…" : title).font(.system(size: 12))
+                Text(vm.transferring ? i18n("正在送…") : title).font(.system(size: 12))
             }
             .foregroundStyle(enabled ? Palette.textPrimary : Palette.textSecondary)
             .padding(.vertical, 12)
@@ -2862,8 +3210,8 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .fixedSize()
-        .help(enabled ? "把\(title.split(separator: " ").first ?? "")送进 ACE Studio（没开着的话会自动打开它）"
-                      : "这一首还没有这一样可送的")
+        .help(enabled ? i18n("把%@送进 ACE Studio（没开着的话会自动打开它）", String(describing: (title.split(separator: " ").first ?? "")))
+                      : i18n("这一首还没有这一样可送的"))
     }
 
     private var transferMessageColor: Color {
@@ -2903,7 +3251,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "music.note.list").font(.system(size: 12))
-                Text("这次照这份谱子唱："
+                Text(i18n("这次照这份谱子唱：")
                      + URL(fileURLWithPath: vm.form.abcPath).lastPathComponent)
                     .font(.system(size: 13, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
@@ -2925,7 +3273,7 @@ struct ContentView: View {
             }
             // ★ 2026-10-20 用户给这个玩法定名：**cover**。
             //   原话：「这样我们就完成了……高级玩家最喜欢玩的一个很低的游戏，叫做 cover。」
-            Text("按「新建一首」就清掉；按「按这份谱生成」就照它唱 —— 这就是一次 cover。")
+            Text(i18n("按「新建一首」就清掉；按「按这份谱生成」就照它唱 —— 这就是一次 cover。"))
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.textSecondary)
         }
@@ -2969,7 +3317,7 @@ struct ContentView: View {
     private var modelBar: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
-                Text("模型")
+                Text(i18n("模型"))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Palette.textSecondary)
 
@@ -2991,7 +3339,7 @@ struct ContentView: View {
                 }
 
                 engineMenu {
-                    Text("换模型")
+                    Text(i18n("换模型"))
                         .font(.system(size: 11))
                         .foregroundStyle(Palette.accent)
                         .padding(.horizontal, 8).padding(.vertical, 5)
@@ -3009,7 +3357,7 @@ struct ContentView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "music.note.list")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("创作乐谱")
+                        Text(i18n("创作乐谱"))
                             .font(.system(size: 12, weight: .medium))
                     }
                     .foregroundStyle(Palette.accent)
@@ -3018,7 +3366,7 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(Palette.accent.opacity(0.45)))
                 }
                 .buttonStyle(.plain)
-                .help("打开曲谱工作台：选时期、作曲家、编制，让它写一段古典风格的谱子")
+                .help(i18n("打开曲谱工作台：选时期、作曲家、编制，让它写一段古典风格的谱子"))
             }
             Text(vm.engine.hint)
                 .font(.system(size: 12))
@@ -3033,7 +3381,7 @@ struct ContentView: View {
     /// 打开「曲谱工作台」（NotaGen 网页版，~/AI-Studio/NotaGen）。
     /// 那个 .app 的启动器自己会拉起本地服务、再开浏览器，所以这里只管把它叫起来。
     private func openScoreStudio() {
-        let app = URL(fileURLWithPath: "/Applications/曲谱工作台.app")
+        let app = URL(fileURLWithPath: i18n("/Applications/曲谱工作台.app"))
         if FileManager.default.fileExists(atPath: app.path) {
             NSWorkspace.shared.open(app)
         } else if let url = URL(string: "http://127.0.0.1:7874") {
@@ -3044,20 +3392,30 @@ struct ContentView: View {
 
     private var player: some View {
         let item = vm.items.first { $0.id == vm.selectedID }
-        let ready = item?.isFinished ?? false
+        // ★ 2026-12-20：边生成边听 —— 已经有能听的音频时，播放键就亮起来。
+        let liveHere = item != nil && vm.liveItemID == item?.id
+        let liveReady = liveHere && vm.liveReadySeconds > 0
+        let ready = (item?.isFinished ?? false) || liveReady
         return HStack(spacing: 12) {
             Button {
                 if let item { vm.togglePlay(item) }
             } label: {
                 Image(systemName: (vm.playingID != nil && vm.playingID == vm.selectedID) ? "stop.fill" : "play.fill")
                     .font(.system(size: 15))
-                    .foregroundStyle(ready ? Palette.textPrimary : Palette.textSecondary)
+                    .foregroundStyle(ready
+                                     ? (liveReady && !(item?.isFinished ?? false) ? Palette.accent : Palette.textPrimary)
+                                     : Palette.textSecondary)
                     .frame(width: 34, height: 34)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.field))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.stroke))
+                    .background(RoundedRectangle(cornerRadius: 8)
+                        .fill(liveReady ? Palette.accent.opacity(0.16) : Palette.field))
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .stroke(liveReady ? Palette.accent.opacity(0.6) : Palette.stroke))
             }
             .buttonStyle(.plain)
             .disabled(!ready)
+            .help(ready
+                  ? (liveReady && !(item?.isFinished ?? false) ? i18n("边生成边听：有新的音频就接着放") : i18n("播放 / 停止"))
+                  : i18n("还没有可以听的内容"))
 
             // 波形是**最后**才分空间的（-2），名字次之（-1），按钮最先（0）。
             // ★ 这个次序踩过一次：给名字 -1、波形留 0，波形就把整行吃光，
@@ -3085,13 +3443,34 @@ struct ContentView: View {
                 exportMenu(for: item)
                 scoreButton(for: item)
                 revealButton(for: item)
+            } else if let item, vm.liveItemID == item.id, vm.liveReadySeconds > 0 {
+                // ★ 2026-12-20：正在生成、但已经有音频可听（边生成边听）。
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform")
+                    Text(vm.liveAudioMessage.isEmpty
+                         ? (vm.livePlaying
+                            ? (vm.liveWaiting ? i18n("正在等下一段音频…") : i18n("正在边生成边听…"))
+                            : i18n("已有 %@ 秒可听 —— 点播放键", String(describing: (Int(vm.liveReadySeconds)))))
+                         : vm.liveAudioMessage)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.accent)
+                .lineLimit(1)
+                Spacer(minLength: 0)
+            } else if let item, vm.liveItemID == item.id, item.state == "running" {
+                // 已经开了流式会话、还没到第一段音频。
+                Text(vm.liveAudioMessage.isEmpty ? i18n("正在生成，等第一段音频…") : vm.liveAudioMessage)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             } else if let item, item.isScoreOnly {
                 // 「先出谱子」按过之后的样子：这一条**还没有声音**，但谱子已经到手。
                 // 播放键保持禁用（上面 `ready` 那一句），这里只把谱子递出去 ——
                 // 没有音频可导，所以「导出」也不摆出来（摆了也是错的）。
                 HStack(spacing: 5) {
                     Image(systemName: "music.note.list").font(.system(size: 10))
-                    Text("只有谱子，还没唱").font(.system(size: 11))
+                    Text(i18n("只有谱子，还没唱")).font(.system(size: 11))
                 }
                 .foregroundStyle(scoreOnlyColor)
                 .lineLimit(1)
@@ -3099,7 +3478,7 @@ struct ContentView: View {
                 scoreButton(for: item)
                 revealButton(for: item)
             } else {
-                Text("还没有生成结果")
+                Text(i18n("还没有生成结果"))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.textSecondary)
                 Spacer()
@@ -3114,14 +3493,14 @@ struct ContentView: View {
     private func exportMenu(for item: GenerationItem) -> some View {
         Menu {
             ForEach(ExportFormat.allCases) { format in
-                Button("导出为 \(format.rawValue) — \(format.detail)") {
+                Button(i18n("导出为 %@ — %@", String(describing: (format.rawValue)), String(describing: (format.detail)))) {
                     vm.export(item, as: format)
                 }
             }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "square.and.arrow.down")
-                Text(vm.exporting ? "导出中…" : "导出").font(.system(size: 12))
+                Text(vm.exporting ? i18n("导出中…") : i18n("导出")).font(.system(size: 12))
             }
             .foregroundStyle(Palette.textPrimary)
             .padding(.horizontal, 9).padding(.vertical, 4)
@@ -3148,7 +3527,7 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "music.note.list")
-                    Text("谱子").font(.system(size: 12))
+                    Text(i18n("谱子")).font(.system(size: 12))
                 }
                 .foregroundStyle(Palette.textPrimary)
                 .padding(.horizontal, 9).padding(.vertical, 4)
@@ -3156,7 +3535,7 @@ struct ContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.stroke))
             }
             .buttonStyle(.plain)
-            .help("用 Dorico 打开这份谱子（没装 Dorico 就用系统默认程序）")
+            .help(i18n("用 Dorico 打开这份谱子（没装 Dorico 就用系统默认程序）"))
         }
     }
 
@@ -3170,7 +3549,7 @@ struct ContentView: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.up.forward.app")
-                Text("打开文件").font(.system(size: 12))
+                Text(i18n("打开文件")).font(.system(size: 12))
             }
             .foregroundStyle(Palette.accent)
             .padding(.horizontal, 9).padding(.vertical, 4)
@@ -3178,7 +3557,7 @@ struct ContentView: View {
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.accent.opacity(0.45)))
         }
         .buttonStyle(.plain)
-        .help("直接打开这一首的音频（谱子用右边的「谱子」）")
+        .help(i18n("直接打开这一首的音频（谱子用右边的「谱子」）"))
     }
 
     /// 一条静态波形占位条 —— 只为让这一栏看起来像「播放器」。
@@ -3195,6 +3574,77 @@ struct ContentView: View {
         .frame(height: 24)
     }
 
+    // ---------------- ACE Music · 编辑 plan（2026-12-20） ----------------
+
+    /// 一行「标题 + 输入框」—— 四个数字/短字段共用这么一个样子。
+    private func acePlanField<Content: View>(_ title: String, width: CGFloat,
+                                             @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.textSecondary)
+            content()
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.textPrimary)
+                .frame(width: width)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(box)
+        }
+    }
+
+    /// 预览回来之后展开的那一块：BPM、调、拍号、语言、方案描述，以及「后面的也用这段描述」。
+    private var acePlanEditor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(i18n("编辑 plan（可以改方案）"))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Palette.textSecondary)
+            HStack(spacing: 12) {
+                acePlanField("BPM", width: 44) {
+                    TextField(i18n("自动"), text: Binding(
+                        get: { vm.form.bpm.map(String.init) ?? "" },
+                        set: { vm.form.bpm = Int($0.filter(\.isNumber)) }
+                    ))
+                }
+                acePlanField(i18n("调"), width: 88) {
+                    TextField(i18n("自动"), text: $vm.form.keyscale)
+                }
+                acePlanField(i18n("拍号"), width: 26) {
+                    TextField("4", text: $vm.form.timeSignature)
+                }
+                acePlanField(i18n("语言"), width: 30) {
+                    TextField(i18n("自动"), text: Binding(
+                        get: { vm.form.language == "unknown" ? "" : vm.form.language },
+                        set: { vm.form.language = $0.isEmpty ? "unknown" : $0.lowercased() }
+                    ))
+                }
+                Spacer(minLength: 0)
+            }
+            Text(i18n("方案描述"))
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.textSecondary)
+            editor(text: $vm.form.planCaption, height: 66, placeholder: i18n("方案里的描述（可以改）"))
+            Toggle(i18n("后面的谱和歌也用这段描述（替换原来的提示词）"), isOn: $vm.form.planCaptionPrompt)
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.textSecondary)
+                .toggleStyle(.checkbox)
+            Text(i18n("空着的项 = 让 ACE Music 自己定；时长就用上面那个「时长(秒)」框。"))
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if vm.acePlanStale {
+                Text(i18n("描述或歌词改过了 —— 这份 plan 还是按旧的算的；要重想就再按「预览 plan」。"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(red: 0.93, green: 0.62, blue: 0.15))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.field.opacity(0.55)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.stroke))
+    }
+
     private var parameters: some View {
         VStack(alignment: .leading, spacing: 14) {
             // ★ 模型那一下已经挪到最上面的 `modelBar` 里了（2026-11-10 用户要的：
@@ -3202,7 +3652,7 @@ struct ContentView: View {
             if vm.engine.usesACEStepParameters {
             HStack(spacing: 16) {
                 labeledInline("BPM") {
-                    TextField("自动", text: Binding(
+                    TextField(i18n("自动"), text: Binding(
                         get: { vm.form.bpm.map(String.init) ?? "" },
                         set: { vm.form.bpm = Int($0.filter(\.isNumber)) }
                     ))
@@ -3213,8 +3663,8 @@ struct ContentView: View {
                     .padding(.horizontal, 8).padding(.vertical, 5)
                     .background(box)
                 }
-                labeledInline("调号") {
-                    TextField("自动", text: $vm.form.keyscale)
+                labeledInline(i18n("调号")) {
+                    TextField(i18n("自动"), text: $vm.form.keyscale)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.textPrimary)
@@ -3222,7 +3672,7 @@ struct ContentView: View {
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .background(box)
                 }
-                labeledInline("时长(秒)") {
+                labeledInline(i18n("时长(秒)")) {
                     TextField("60", value: $vm.form.duration, format: .number)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
@@ -3235,10 +3685,10 @@ struct ContentView: View {
             }
 
             HStack(spacing: 16) {
-                labeledInline("模式") {
-                    dropdown(options: GenerationMode.allCases, selection: $vm.mode) { $0.rawValue }
+                labeledInline(i18n("模式")) {
+                    dropdown(options: GenerationMode.allCases, selection: $vm.mode) { i18n($0.rawValue) }
                 }
-                labeledInline("语言") {
+                labeledInline(i18n("语言")) {
                     dropdown(options: languageOptions.map(\.code), selection: $vm.form.language) { code in
                         languageOptions.first { $0.code == code }?.name ?? code
                     }
@@ -3250,7 +3700,7 @@ struct ContentView: View {
                 Text(vm.mode.hint).font(.system(size: 12)).foregroundStyle(Palette.textSecondary)
                 Spacer(minLength: 0)
                 if vm.mode != .generate {
-                    Button(vm.mode == .repaint ? "选择源音频…" : "选择参考音频…") {
+                    Button(vm.mode == .repaint ? i18n("选择源音频…") : i18n("选择参考音频…")) {
                         vm.chooseAudio(for: vm.mode)
                     }
                     .buttonStyle(.plain)
@@ -3272,11 +3722,11 @@ struct ContentView: View {
             //   分钟、同 seed，关着出来是纯音乐；打开就照词唱了（机器耳朵转出
             //   「月亮…回家的」，跟填的词对得上）。所以标签改成用户真正关心的那句话。
             VStack(alignment: .leading, spacing: 4) {
-                Toggle("让它唱（打开后才会唱你写的词）", isOn: $vm.form.thinking)
+                Toggle(i18n("让它唱（打开后才会唱你写的词）"), isOn: $vm.form.thinking)
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.textSecondary)
                     .toggleStyle(.checkbox)
-                Text("关着只出音乐；打开后它会照你填的词唱 —— 代价是多起一个语言模型，慢一些。")
+                Text(i18n("关着只出音乐；打开后它会照你填的词唱 —— 代价是多起一个语言模型，慢一些。"))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary.opacity(0.8))
                     .fixedSize(horizontal: false, vertical: true)
@@ -3286,7 +3736,7 @@ struct ContentView: View {
                 // 它只要两样：一句描述（上面那个「风格」框）和要多长。
                 // 时间越长等得越久，但比值很小：30 秒约 4–6 秒、满载 6 分 20 秒约 46 秒。
                 HStack(spacing: 16) {
-                    labeledInline("时长(秒)") {
+                    labeledInline(i18n("时长(秒)")) {
                         TextField("60", value: $vm.form.duration, format: .number)
                             .textFieldStyle(.plain)
                             .font(.system(size: 13))
@@ -3298,8 +3748,8 @@ struct ContentView: View {
                     Spacer(minLength: 0)
                 }
 
-                Text("最长 6 分 20 秒，写多少就出多少。\n"
-                     + "只出音乐：不唱词，也没有谱子。出来的音频和其它作品一样，就在这次新建的文件夹里。")
+                Text(i18n("最长 6 分 20 秒，写多少就出多少。\n")
+                     + i18n("只出音乐：不唱词，也没有谱子。出来的音频和其它作品一样，就在这次新建的文件夹里。"))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3311,11 +3761,11 @@ struct ContentView: View {
                 //   ① 翻唱：一段参考录音 → 它先听写成谱，再按新描述重唱；
                 //   ② 照谱重唱：导入改好的 MusicXML（或 abc）→ 按这份谱唱（--score）。
                 HStack(spacing: 10) {
-                    Text("翻唱")
+                    Text(i18n("翻唱"))
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.textSecondary)
                     if vm.form.coverAudio.isEmpty {
-                        Button("选一段参考录音…") { vm.pickCoverAudio() }
+                        Button(i18n("选一段参考录音…")) { vm.pickCoverAudio() }
                             .buttonStyle(.plain)
                             .font(.system(size: 12))
                             .foregroundStyle(Palette.accent)
@@ -3327,11 +3777,11 @@ struct ContentView: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(Palette.textPrimary)
                             .lineLimit(1)
-                        Button("换一段") { vm.pickCoverAudio() }
+                        Button(i18n("换一段")) { vm.pickCoverAudio() }
                             .buttonStyle(.plain)
                             .font(.system(size: 11))
                             .foregroundStyle(Palette.accent)
-                        Button("不翻唱了") { vm.form.coverAudio = "" }
+                        Button(i18n("不翻唱了")) { vm.form.coverAudio = "" }
                             .buttonStyle(.plain)
                             .font(.system(size: 11))
                             .foregroundStyle(Palette.textSecondary)
@@ -3339,14 +3789,14 @@ struct ContentView: View {
                     Spacer(minLength: 0)
                 }
                 if !vm.form.coverAudio.isEmpty {
-                    Text("翻唱：先把这段录音听写成谱（本机 SheetSage2），再按上面的描述重唱 —— 时长跟着录音走。\n"
-                         + "歌词不填 = 用原录音的；填了 = 唱你写的词。")
+                    Text(i18n("翻唱：先把这段录音听写成谱（本机 SheetSage2），再按上面的描述重唱 —— 时长跟着录音走。\n")
+                         + i18n("歌词不填 = 用原录音的；填了 = 唱你写的词。"))
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     HStack(spacing: 16) {
-                        labeledInline("时长(秒)") {
+                        labeledInline(i18n("时长(秒)")) {
                             TextField("90", value: $vm.form.duration, format: .number)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 13))
@@ -3354,26 +3804,68 @@ struct ContentView: View {
                                 .frame(width: 60)
                                 .padding(.horizontal, 8).padding(.vertical, 5)
                                 .background(box)
+                                .disabled(vm.form.durationAuto)
                         }
+                        // ★ 2026-12-20 用户要的：除了自己写秒数，也能让模型按提示词和 plan 定时长。
+                        Toggle(i18n("自动 —— 让模型按提示词和 plan 定"), isOn: $vm.form.durationAuto)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.textSecondary)
+                            .toggleStyle(.checkbox)
                         Spacer(minLength: 0)
+                    }
+                    if vm.form.durationAuto {
+                        Text(i18n("时长交给 ACE Music 定（勾了「自动」）—— 它会在 plan 里按提示词决定；想自己定就取消勾选。"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
                 // ★ 2026-12-19：官方提示词示例（ACE Music 自带 200 条）—— 挑一条，描述和歌词一起填进来
                 HStack(spacing: 8) {
-                    Text("提示词")
+                    Text(i18n("提示词"))
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.textSecondary)
-                    smallStepButton("官方示例…") { showsAceExamples = true }
-                    Text("从 ACE Music 自带示例里挑一条，描述和歌词一起填进来")
+                    smallStepButton(i18n("官方示例…")) { showsAceExamples = true }
+                    Text(i18n("从 ACE Music 自带示例里挑一条，描述和歌词一起填进来"))
                         .font(.system(size: 11))
                         .foregroundStyle(Palette.textSecondary)
                     Spacer(minLength: 0)
                 }
 
+                // ★ 2026-12-20：ACE Music Flash 的「预览 plan / 编辑 plan」（跟 MIR Studio 1.1.9 同一套）
+                if vm.form.coverAudio.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(i18n("方案 plan"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(Palette.textSecondary)
+                        smallStepButton(vm.acePlanBusy ? i18n("正在想方案…") : i18n("预览 plan")) { vm.previewAcePlan() }
+                            .disabled(vm.isRunning || vm.acePlanBusy)
+                        if vm.acePlanActive {
+                            smallStepButton(i18n("清掉 plan")) { vm.clearAcePlan() }
+                                .disabled(vm.acePlanBusy)
+                        }
+                        Text(vm.acePlanActive
+                             ? i18n("改完按「生成」或「先出谱子」，就照这份方案来")
+                             : i18n("只出方案：速度、调、拍号、语言、描述 —— 不出声，也不写谱"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.textSecondary)
+                        Spacer(minLength: 0)
+                    }
+                    if !vm.acePlanMessage.isEmpty {
+                        Text(vm.acePlanMessage)
+                            .font(.system(size: 11))
+                            .foregroundStyle(vm.acePlanMessage.hasPrefix("预览 plan 没成")
+                                             ? Color(red: 0.85, green: 0.25, blue: 0.25)
+                                             : Palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if vm.acePlanActive { acePlanEditor }
+                }
+
                 // ★ 2026-12-19 从工作台搬来：照谱生成时可整谱移调 / 只动人声八度
                 HStack(spacing: 8) {
-                    Text("移调")
+                    Text(i18n("移调"))
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.textSecondary)
                     smallStepButton("−") { vm.form.scoreSemitones = max(-12, vm.form.scoreSemitones - 1) }
@@ -3382,7 +3874,7 @@ struct ContentView: View {
                         .foregroundStyle(Palette.textPrimary)
                         .frame(width: 30)
                     smallStepButton("＋") { vm.form.scoreSemitones = min(12, vm.form.scoreSemitones + 1) }
-                    Text("人声八度")
+                    Text(i18n("人声八度"))
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.textSecondary)
                         .padding(.leading, 10)
@@ -3393,21 +3885,21 @@ struct ContentView: View {
                         .frame(width: 30)
                     smallStepButton("＋") { vm.form.scoreOctaves = min(2, vm.form.scoreOctaves + 1) }
                     if vm.form.scoreSemitones != 0 || vm.form.scoreOctaves != 0 {
-                        smallStepButton("归零") { vm.form.scoreSemitones = 0; vm.form.scoreOctaves = 0 }
+                        smallStepButton(i18n("归零")) { vm.form.scoreSemitones = 0; vm.form.scoreOctaves = 0 }
                     }
                     Spacer(minLength: 0)
                 }
-                Text("移调 / 人声八度只在「照谱生成」时生效（先按「先出谱子」出谱，或导入谱子之后再按「生成」）："
-                     + "移调整首移（调号、每个音、和弦名一起移），人声八度只动人声、伴奏不动。")
+                Text(i18n("移调 / 人声八度只在「照谱生成」时生效（先按「先出谱子」出谱，或导入谱子之后再按「生成」）：")
+                     + i18n("移调整首移（调号、每个音、和弦名一起移），人声八度只动人声、伴奏不动。"))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text("会唱词，还给一份带和弦的谱子（.abc）——它是先写谱、再照谱唱。\n"
-                     + "先按「先出谱子」可以只看谱、改谱再唱（只写谱不出声）。\n"
-                     + "描述写英文最稳：实测中文描述会被它理解偏（「夜晚慢板大提琴」出成了日式爵士）。\n"
-                     + "90 秒的歌约 1 分半出；最长 10 分钟。BPM 和调号它自己定。\n"
-                     + "改好的谱：用上方「导入 MusicXML」选它、按「按这份谱子重唱」，ACE Music 就照它唱。")
+                Text(i18n("会唱词，还给一份带和弦的谱子（.abc）——它是先写谱、再照谱唱。\n")
+                     + i18n("先按「先出谱子」可以只看谱、改谱再唱（只写谱不出声）。\n")
+                     + i18n("描述写英文最稳：实测中文描述会被它理解偏（「夜晚慢板大提琴」出成了日式爵士）。\n")
+                     + i18n("90 秒的歌约 1 分半出；最长 10 分钟。BPM 和调号它自己定。\n")
+                     + i18n("改好的谱：用上方「导入 MusicXML」选它、按「按这份谱子重唱」，ACE Music 就照它唱。"))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3417,7 +3909,7 @@ struct ContentView: View {
                 // 不是"写多少就出多少"（2026-11-10 实测：同一段词，100 拍 2 分半、
                 // 78 拍才唱满 3 分钟）。想更长只能把词写长。
                 HStack(spacing: 16) {
-                    labeledInline("时长上限(秒)") {
+                    labeledInline(i18n("时长上限(秒)")) {
                         TextField("180", value: $vm.form.duration, format: .number)
                             .textFieldStyle(.plain)
                             .font(.system(size: 13))
@@ -3429,9 +3921,9 @@ struct ContentView: View {
                     Spacer(minLength: 0)
                 }
 
-                Text("歌词唱完它就收尾，所以这个数只是上限——要四分钟以上，得把词写长。\n"
-                     + "风格请用英文标签（如 pop,female vocal,piano,90 bpm）：中文标签它基本不认。\n"
-                     + "会唱词，但没有谱子。伴奏只是草稿，拿出去拆开精修。")
+                Text(i18n("歌词唱完它就收尾，所以这个数只是上限——要四分钟以上，得把词写长。\n")
+                     + i18n("风格请用英文标签（如 pop,female vocal,piano,90 bpm）：中文标签它基本不认。\n")
+                     + i18n("会唱词，但没有谱子。伴奏只是草稿，拿出去拆开精修。"))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3440,13 +3932,13 @@ struct ContentView: View {
                 // 它自己有主意：歌词写多长、歌就有多长，所以没有「时长」这一格。
                 // 能调的只有声学合成的步数（实测过的两档）。
                 HStack(spacing: 16) {
-                    labeledInline("档位") {
+                    labeledInline(i18n("档位")) {
                         HStack(spacing: 0) {
                             ForEach(Yue2Tier.all) { t in
                                 Button {
                                     vm.yue2Tier = t
                                 } label: {
-                                    Text("\(t.name)·\(t.steps)步")
+                                    Text(i18n("%@·%@步", String(describing: (t.name)), String(describing: (t.steps))))
                                         .font(.system(size: 12))
                                         .foregroundStyle(vm.yue2Tier == t ? .white : Palette.textSecondary)
                                         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -3465,8 +3957,8 @@ struct ContentView: View {
                     Spacer(minLength: 0)
                 }
 
-                Text("歌词写多少、歌就有多长。谱子（.abc，以及给 Dorico 直接打开的 .xml）会和音频放在同一个文件夹里。\n"
-                     + "想先看谱、再听歌：按「先出谱子」（约 40 秒，只写谱不唱），看过或改过之后按「生成」，就照那一份唱。")
+                Text(i18n("歌词写多少、歌就有多长。谱子（.abc，以及给 Dorico 直接打开的 .xml）会和音频放在同一个文件夹里。\n")
+                     + i18n("想先看谱、再听歌：按「先出谱子」（约 40 秒，只写谱不唱），看过或改过之后按「生成」，就照那一份唱。"))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3480,7 +3972,7 @@ struct ContentView: View {
     }
 
     private let languageOptions: [(code: String, name: String)] = [
-        ("unknown", "自动"), ("zh", "中文"), ("en", "英语"), ("de", "德语"),
+        ("unknown", i18n("自动")), ("zh", i18n("中文")), ("en", i18n("英语")), ("de", i18n("德语")),
     ]
 
     /// 进度区：一张「现在在干什么」的说明卡，加一根进度条。
@@ -3540,7 +4032,7 @@ struct ContentView: View {
 
     /// 大字那句：现在在干什么。
     private func progressTitle(_ p: ProgressSnapshot) -> String {
-        if p.message.isEmpty { return p.state == "running" ? "正在准备…" : "空闲" }
+        if p.message.isEmpty { return p.state == "running" ? i18n("正在准备…") : i18n("空闲") }
         return p.message
     }
 
@@ -3564,9 +4056,9 @@ struct ContentView: View {
         if let start = vm.client.startedAt {
             switch p.state {
             case "running":
-                parts.append("已经等了 " + Self.waitedText(now.timeIntervalSince(start)))
+                parts.append(i18n("已经等了 ") + Self.waitedText(now.timeIntervalSince(start)))
             case "done", "failed":
-                parts.append("这一趟一共用了 " + Self.waitedText(now.timeIntervalSince(start)))
+                parts.append(i18n("这一趟一共用了 ") + Self.waitedText(now.timeIntervalSince(start)))
             default:
                 break
             }
@@ -3577,8 +4069,8 @@ struct ContentView: View {
     /// 秒数说成人话：90 秒写成「1 分 30 秒」，不让人自己心算。
     private static func waitedText(_ seconds: TimeInterval) -> String {
         let s = max(0, Int(seconds.rounded()))
-        if s < 60 { return "\(s) 秒" }
-        return "\(s / 60) 分 \(s % 60) 秒"
+        if s < 60 { return i18n("%@ 秒", String(describing: (s))) }
+        return i18n("%@ 分 %@ 秒", String(describing: (s / 60)), String(describing: (s % 60)))
     }
 
     private var progressBar: some View {
@@ -3616,7 +4108,7 @@ struct ContentView: View {
             } label: {
                 // ★ 2026-12-19（用户点名要的）：表单里已经带着一份谱子（导入的 / 先出谱子出的）
                 //   时，主按钮直接叫「按这份谱生成」—— 免得他以为还是按提示词重新写。
-                Text(vm.isRunning ? "停止" : (vm.form.abcPath.isEmpty ? "生成" : "按这份谱生成"))
+                Text(vm.isRunning ? i18n("停止") : (vm.form.abcPath.isEmpty ? "生成" : i18n("按这份谱生成")))
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -3631,16 +4123,16 @@ struct ContentView: View {
             // 用户 2026-10-12 特意交代过：「如果直接点出歌的话，就是谱子和歌都出来」
             // —— 这句就在这儿说清楚，免得他以为非得先出谱子才有谱子。
             .help(!vm.form.abcPath.isEmpty
-                  ? "照你给的这份谱生成：旋律/和声以谱为准"
+                  ? i18n("照你给的这份谱生成：旋律/和声以谱为准")
                   : vm.engine == .yue2
-                  ? "出整首歌：谱子和音频一起放在同一个文件夹里（快档约四分半）"
+                  ? i18n("出整首歌：谱子和音频一起放在同一个文件夹里（快档约四分半）")
                   : vm.engine == .stableAudio
-                  ? "出一段配乐，不唱词（30 秒约 4–6 秒）"
+                  ? i18n("出一段配乐，不唱词（30 秒约 4–6 秒）")
                   : vm.engine == .heartMuLa
-                  ? "出一首带人声的歌：会唱词，没有谱子（三分钟约四分半）"
+                  ? i18n("出一首带人声的歌：会唱词，没有谱子（三分钟约四分半）")
                   : vm.engine == .aceMusic
-                  ? "出整首歌：会唱词，谱子（.abc）和音频一起放在同一个文件夹里（90 秒约 1 分半）"
-                  : "出这一首")
+                  ? i18n("出整首歌：会唱词，谱子（.abc）和音频一起放在同一个文件夹里（90 秒约 1 分半）")
+                  : i18n("出这一首"))
 
             // 「先出谱子」：**YuE2 那台才有**（ACE-Step 不出谱子）。
             //
@@ -3654,7 +4146,7 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "music.note.list")
-                        Text("先出谱子").font(.system(size: 13, weight: .medium))
+                        Text(i18n("先出谱子")).font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(Palette.textPrimary)
                     .padding(.vertical, 12)
@@ -3666,8 +4158,8 @@ struct ContentView: View {
                 .disabled(vm.isRunning)
                 .fixedSize()
                 .help(vm.engine == .yue2
-                      ? "只要乐谱，先不唱（约 40 秒）。出完按「生成」就照这一份唱"
-                      : "只要乐谱，先不唱（几秒到半分钟）。出完按「生成」就照这一份唱")
+                      ? i18n("只要乐谱，先不唱（约 40 秒）。出完按「生成」就照这一份唱")
+                      : i18n("只要乐谱，先不唱（几秒到半分钟）。出完按「生成」就照这一份唱"))
             }
 
             // ★ **这里原先站着两个「MusicXML → ABC / ABC → MusicXML」按钮，2026-10-13 废掉了。**
@@ -3686,7 +4178,7 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "folder")
-                    Text("打开文件夹").font(.system(size: 13))
+                    Text(i18n("打开文件夹")).font(.system(size: 13))
                 }
                 .foregroundStyle(Palette.textPrimary)
                 .padding(.vertical, 12)
@@ -3695,7 +4187,7 @@ struct ContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.stroke))
             }
             .buttonStyle(.plain)
-            .help("打开存放生成结果的文件夹")
+            .help(i18n("打开存放生成结果的文件夹"))
 
             // 偏好设置入口放在这儿（比去菜单栏找省事）：挑试听走哪块声卡
             SettingsLink {
@@ -3708,7 +4200,7 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.stroke))
             }
             .buttonStyle(.plain)
-            .help("偏好设置：试听使用哪块声卡（也可以按 ⌘,）")
+            .help(i18n("偏好设置：试听使用哪块声卡（也可以按 ⌘,）"))
         }
     }
 
@@ -3773,7 +4265,7 @@ struct ContentView: View {
                 Button {
                     vm.tier = t
                 } label: {
-                    Text("\(t.rawValue)·\(t.steps)步")
+                    Text(i18n("%@·%@步", i18n(t.rawValue), String(describing: (t.steps))))
                         .font(.system(size: 12))
                         .foregroundStyle(vm.tier == t ? .white : Palette.textSecondary)
                         .padding(.horizontal, 10).padding(.vertical, 6)

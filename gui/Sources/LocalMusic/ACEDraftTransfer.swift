@@ -56,10 +56,10 @@ enum ACEDraftTransfer {
     /// 同时在跑会互相插队，读回来的回执也对不上号。
     static func send(_ payload: Payload) -> ACETransferResult {
         guard FileManager.default.fileExists(atPath: script.path) else {
-            return .failure("找不到送 ACE 的脚本（scripts/push_to_ace.py）。")
+            return .failure(i18n("找不到送 ACE 的脚本（scripts/push_to_ace.py）。"))
         }
         if payload.audio == nil && payload.score == nil && payload.midi == nil {
-            return .failure("这一首还没有音频、也没有谱子和 MIDI，没东西可送。")
+            return .failure(i18n("这一首还没有音频、也没有谱子和 MIDI，没东西可送。"))
         }
 
         var landed: [String] = []
@@ -79,11 +79,11 @@ enum ACEDraftTransfer {
         }
 
         guard !landed.isEmpty else {
-            return .failure(problems.first ?? "ACE 那边一条都没落下来。看看 ACE Studio 是不是正卡着。")
+            return .failure(problems.first ?? i18n("ACE 那边一条都没落下来。看看 ACE Studio 是不是正卡着。"))
         }
-        var message = "已送进 ACE Studio：" + landed.joined(separator: "；")
+        var message = i18n("已送进 ACE Studio：") + landed.joined(separator: "；")
         if !problems.isEmpty {
-            message += "　⚠️ 没送成：" + problems.joined(separator: "；")
+            message += i18n("　⚠️ 没送成：") + problems.joined(separator: "；")
         }
         return ACETransferResult(ok: problems.isEmpty, message: message)
     }
@@ -100,10 +100,10 @@ enum ACEDraftTransfer {
                          timeout: 180)
         guard let object = jsonObject(result.text) else {
             let tail = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (nil, tail.isEmpty ? "送 ACE 的脚本没吭声。" : String(tail.suffix(200)))
+            return (nil, tail.isEmpty ? i18n("送 ACE 的脚本没吭声。") : String(tail.suffix(200)))
         }
         let ok = (object["ok"] as? Bool) ?? false
-        let message = (object["message"] as? String) ?? "（脚本没给说明）"
+        let message = (object["message"] as? String) ?? i18n("（脚本没给说明）")
         return ok ? (message, "") : (nil, message)
     }
 

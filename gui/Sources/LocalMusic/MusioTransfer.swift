@@ -27,26 +27,26 @@ enum MusioTransfer {
     static func sendAudio(_ audio: URL, title: String) -> MusioTransferResult {
         guard FileManager.default.fileExists(atPath: script.path) else {
             return MusioTransferResult(ok: false,
-                                       message: "找不到 musio-bridge/musio_bridge.py。")
+                                       message: i18n("找不到 musio-bridge/musio_bridge.py。"))
         }
         let result = run("/usr/bin/python3",
                          [script.path, "send-audio",
                           "--path", audio.path,
                           "--track", trackName(title)],
                          timeout: 120)
-        return interpret(result, what: "送 Musio")
+        return interpret(result, what: i18n("送 Musio"))
     }
 
     /// 把一份 MIDI 送进 Studio —— 只放声部，不带它自己的速度。
     static func sendMIDI(_ midi: URL, title: String) -> MusioTransferResult {
         guard FileManager.default.fileExists(atPath: script.path) else {
             return MusioTransferResult(ok: false,
-                                       message: "找不到 musio-bridge/musio_bridge.py。")
+                                       message: i18n("找不到 musio-bridge/musio_bridge.py。"))
         }
         let result = run("/usr/bin/python3",
                          [script.path, "send-midi", "--path", midi.path],
                          timeout: 120)
-        return interpret(result, what: "送 Musio")
+        return interpret(result, what: i18n("送 Musio"))
     }
 
     private static func trackName(_ title: String) -> String {
@@ -59,15 +59,15 @@ enum MusioTransfer {
         guard result.status == 0 else {
             let tail = text.split(separator: "\n").last.map(String.init) ?? text
             return MusioTransferResult(ok: false,
-                                       message: tail.isEmpty ? "\(what)的脚本没吭声。" : tail)
+                                       message: tail.isEmpty ? i18n("%@的脚本没吭声。", String(describing: (what))) : tail)
         }
         // 桥输出是纯文本：第一行「落到第 N 小节」，中间「切在 …」，最后一行「完成」。
         let lines = text.split(separator: "\n").map(String.init)
         let landed = lines.first { $0.contains("落到第") } ?? ""
         let cuts = lines.filter { $0.contains("切在") }.count
-        var message = "已送进 Musio Studio"
+        var message = i18n("已送进 Musio Studio")
         if !landed.isEmpty { message += "：" + landed }
-        if cuts > 0 { message += "，切成 \(cuts + 1) 段" }
+        if cuts > 0 { message += i18n("，切成 %@ 段", String(describing: (cuts + 1))) }
         return MusioTransferResult(ok: true, message: message + "。")
     }
 

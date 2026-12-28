@@ -50,24 +50,24 @@ struct ScoreReading {
         var bits: [String] = []
         if let t = tempoMarks.first {
             bits.append(tempoMarks.count > 1
-                        ? "速度 \(t.text)（中途变了 \(tempoMarks.count - 1) 次）"
-                        : "速度 \(t.text)")
+                        ? i18n("速度 %@（中途变了 %@ 次）", String(describing: (t.text)), String(describing: (tempoMarks.count - 1)))
+                        : i18n("速度 %@", String(describing: (t.text))))
         }
         if let t = timeMarks.first {
             bits.append(timeMarks.count > 1
-                        ? "\(t.text) 拍（变了 \(timeMarks.count - 1) 次）"
-                        : "\(t.text) 拍")
+                        ? i18n("%@ 拍（变了 %@ 次）", String(describing: (t.text)), String(describing: (timeMarks.count - 1)))
+                        : i18n("%@ 拍", String(describing: (t.text))))
         }
         if let k = keyMarks.first {
-            bits.append(keyMarks.count > 1 ? "\(k.text) 调（转调 \(keyMarks.count - 1) 次）"
-                                           : "\(k.text) 调")
+            bits.append(keyMarks.count > 1 ? i18n("%@ 调（转调 %@ 次）", String(describing: (k.text)), String(describing: (keyMarks.count - 1)))
+                                           : i18n("%@ 调", String(describing: (k.text))))
         }
-        if !chords.isEmpty { bits.append("和弦 \(chords.count) 个") }
+        if !chords.isEmpty { bits.append(i18n("和弦 %@ 个", String(describing: (chords.count)))) }
         // ★ **数不出来就不报**：`.abc` 那条路不数音符（见 `readABC`），
         //   无条件写就成了「音符 0 个」—— 那是**假话**，比不写更坏
         //   （2026-10-13 第一次跑自检就撞上：ABC 的摘要里赫然写着「音符 0 个」）。
-        if noteCount > 0 { bits.append("音符 \(noteCount) 个") }
-        bits.append(hasLyrics ? "歌词 \(lyricCount) 字" : "没带歌词")
+        if noteCount > 0 { bits.append(i18n("音符 %@ 个", String(describing: (noteCount)))) }
+        bits.append(hasLyrics ? i18n("歌词 %@ 字", String(describing: (lyricCount))) : i18n("没带歌词"))
         return bits.joined(separator: " · ")
     }
 }
@@ -86,8 +86,8 @@ enum ScoreReader {
 
         var errorDescription: String? {
             switch self {
-            case .unreadable(let why):  return "这份谱子打不开：\(why)"
-            case .notMusicXML(let why): return "这不像一份 MusicXML：\(why)"
+            case .unreadable(let why):  return i18n("这份谱子打不开：%@", String(describing: (why)))
+            case .notMusicXML(let why): return i18n("这不像一份 MusicXML：%@", String(describing: (why)))
             }
         }
     }
@@ -101,22 +101,22 @@ enum ScoreReader {
     ///   这话对两种格式都成立。
     static func read(_ url: URL) throws -> ScoreReading {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            throw Failure.unreadable("找不到 \(url.lastPathComponent)")
+            throw Failure.unreadable(i18n("找不到 %@", String(describing: (url.lastPathComponent))))
         }
         if url.pathExtension.lowercased() == "abc" {
             return try readABC(url)
         }
         guard let parser = XMLParser(contentsOf: url) else {
-            throw Failure.unreadable("\(url.lastPathComponent) 不是文本 XML")
+            throw Failure.unreadable(i18n("%@ 不是文本 XML", String(describing: (url.lastPathComponent))))
         }
         let reader = MusicXMLReader()
         parser.delegate = reader
         guard parser.parse() else {
-            let why = parser.parserError?.localizedDescription ?? "解析中断"
+            let why = parser.parserError?.localizedDescription ?? i18n("解析中断")
             throw Failure.notMusicXML(why)
         }
         guard reader.sawScorePartwise else {
-            throw Failure.notMusicXML("里面没有 <score-partwise>")
+            throw Failure.notMusicXML(i18n("里面没有 <score-partwise>"))
         }
         return reader.finish()
     }
@@ -139,7 +139,7 @@ enum ScoreReader {
         } else if let t = try? String(contentsOf: url, encoding: .isoLatin1) {
             text = t
         } else {
-            throw Failure.unreadable("\(url.lastPathComponent) 读不出文字")
+            throw Failure.unreadable(i18n("%@ 读不出文字", String(describing: (url.lastPathComponent))))
         }
 
         var out = ScoreReading()

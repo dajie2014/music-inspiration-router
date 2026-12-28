@@ -21,18 +21,18 @@ struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("试听从哪块声卡出声")
+                    Text(i18n("试听从哪块声卡出声"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Palette.textPrimary)
 
-                    deviceRow(deviceName: "", name: "跟随系统（当前：\(systemDefaultName)）")
+                    deviceRow(deviceName: "", name: i18n("跟随系统（当前：%@）", String(describing: (systemDefaultName))))
 
                     ForEach(devices) { device in
                         deviceRow(deviceName: device.name, name: label(for: device))
                     }
 
                     HStack(spacing: 10) {
-                        Button("重新扫描") { refresh() }
+                        Button(i18n("重新扫描")) { refresh() }
                             .controlSize(.small)
                         Text(note)
                             .font(.system(size: 11))
@@ -40,7 +40,7 @@ struct PreferencesView: View {
                     }
                     .padding(.top, 2)
 
-                    Text("只影响试听。生成音乐用的是这台电脑自己的计算，跟哪块声卡无关。")
+                    Text(i18n("只影响试听。生成音乐用的是这台电脑自己的计算，跟哪块声卡无关。"))
                         .font(.system(size: 11))
                         .foregroundStyle(Palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -55,7 +55,7 @@ struct PreferencesView: View {
             // 由头（用户 2026-10-12）：「能不能把他所有生成的乐谱和音频放在用户指定的
             // 位置，而不是那个 output？」⇒ 挑一个文件夹就行；**没挑过还是老地方**。
             VStack(alignment: .leading, spacing: 7) {
-                Text("生成结果放在哪")
+                Text(i18n("生成结果放在哪"))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Palette.textPrimary)
 
@@ -66,18 +66,18 @@ struct PreferencesView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
-                    Button("选择…") { chooseFolder() }
+                    Button(i18n("选择…")) { chooseFolder() }
                         .controlSize(.small)
-                    Button("恢复默认") { OutputLocation.setCustomPath("") }
+                    Button(i18n("恢复默认")) { OutputLocation.setCustomPath("") }
                         .controlSize(.small)
                         .disabled(outputFolderPath.isEmpty)
-                    Button("打开") { openOutputFolder() }
+                    Button(i18n("打开")) { openOutputFolder() }
                         .controlSize(.small)
                 }
 
                 Text(outputFolderPath.isEmpty
-                     ? "现在放在程序自己的文件夹里（默认）。挑一个之后，歌、谱子和它的参数都放进去。"
-                     : "主界面左栏列的就是这个文件夹里的曲子。正在生成的那一首不受影响。")
+                     ? i18n("现在放在程序自己的文件夹里（默认）。挑一个之后，歌、谱子和它的参数都放进去。")
+                     : i18n("主界面左栏列的就是这个文件夹里的曲子。正在生成的那一首不受影响。"))
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -123,7 +123,7 @@ struct PreferencesView: View {
     }
 
     private func label(for device: AudioOutputDevice) -> String {
-        "\(device.name)（\(device.outputChannels) 路输出）"
+        i18n("%@（%@ 路输出）", String(describing: (device.name)), String(describing: (device.outputChannels)))
     }
 
     /// 项目根 —— **不再自己找一遍**，跟界面用同一个判断（原先这里是重复实现）。
@@ -141,15 +141,15 @@ struct PreferencesView: View {
            let match = devices.first(where: { $0.id == id }) {
             systemDefaultName = match.name
         } else {
-            systemDefaultName = "未知"
+            systemDefaultName = i18n("未知")
         }
 
         // 存的设备不在了（拔了、改名了）就如实讲，并回落到跟随系统
         if !savedDeviceName.isEmpty, !devices.contains(where: { $0.name == savedDeviceName }) {
-            note = "上次选的「\(savedDeviceName)」现在不在，已回落到跟随系统"
+            note = i18n("上次选的「%@」现在不在，已回落到跟随系统", String(describing: (savedDeviceName)))
             savedDeviceName = ""
         } else {
-            note = "共找到 \(devices.count) 块能出声的设备"
+            note = i18n("共找到 %@ 块能出声的设备", String(describing: (devices.count)))
         }
     }
 
@@ -159,8 +159,8 @@ struct PreferencesView: View {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.message = "挑一个文件夹，生成出来的歌、谱子和参数都放进去"
-        panel.prompt = "用它"
+        panel.message = i18n("挑一个文件夹，生成出来的歌、谱子和参数都放进去")
+        panel.prompt = i18n("用它")
         // 打开面板时落在现在这个位置（还没有就落在它的上一层）
         let current = OutputLocation.url(projectRoot: projectRoot)
         panel.directoryURL = FileManager.default.fileExists(atPath: current.path)

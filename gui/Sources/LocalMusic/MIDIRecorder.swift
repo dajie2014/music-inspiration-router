@@ -111,13 +111,13 @@ final class MIDIRecorder: ObservableObject {
                 bankMSB: UInt8(kAUSampler_DefaultPercussionBankMSB),
                 bankLSB: UInt8(kAUSampler_DefaultBankLSB))) != nil
             clickReady = drumStatus
-            if !drumStatus { message = "打击乐音色没加载上，节拍器可能没声音" }
+            if !drumStatus { message = i18n("打击乐音色没加载上，节拍器可能没声音") }
         } else {
-            message = "系统音色库没找到，节拍器和钢琴都不会响"
+            message = i18n("系统音色库没找到，节拍器和钢琴都不会响")
         }
 
         do { try engine.start() } catch {
-            message = "音源起不来：\(error.localizedDescription)"
+            message = i18n("音源起不来：%@", String(describing: (error.localizedDescription)))
         }
     }
 
@@ -133,7 +133,7 @@ final class MIDIRecorder: ObservableObject {
                                           &value,
                                           UInt32(MemoryLayout<AudioDeviceID>.size))
         if status != noErr, userChosen {
-            message = "这块声卡切不上（错误码 \(status)），这次还是走系统默认"
+            message = i18n("这块声卡切不上（错误码 %@），这次还是走系统默认", String(describing: (status)))
             deviceID = nil
         }
     }
@@ -141,7 +141,7 @@ final class MIDIRecorder: ObservableObject {
     /// 界面上换声卡：停 → 换 → 起。
     func setOutputDevice(_ id: AudioDeviceID?) {
         guard !isRecording else {
-            message = "录着的时候别换声卡"
+            message = i18n("录着的时候别换声卡")
             return
         }
         deviceID = id
@@ -149,9 +149,9 @@ final class MIDIRecorder: ObservableObject {
         applyDevice(userChosen: id != nil)
         do {
             try engine.start()
-            message = id == nil ? "跟着系统走" : ""
+            message = id == nil ? i18n("跟着系统走") : ""
         } catch {
-            message = "换声卡之后起不来：\(error.localizedDescription)"
+            message = i18n("换声卡之后起不来：%@", String(describing: (error.localizedDescription)))
         }
         // 名字存起来 —— 设备 ID 每次开机都会变，名字才是稳的
         let name = id.flatMap { AudioDeviceCatalog.name(of: $0) } ?? ""
@@ -186,14 +186,14 @@ final class MIDIRecorder: ObservableObject {
     // MARK: - MIDI 输入
 
     private func setupMIDI() {
-        let status = MIDIClientCreateWithBlock("灵感路由-MIDI录音" as CFString, &client) { _ in
+        let status = MIDIClientCreateWithBlock(i18n("灵感路由-MIDI录音") as CFString, &client) { _ in
             DispatchQueue.main.async { [weak self] in self?.refreshDevices() }
         }
         guard status == noErr else {
-            message = "系统不让连 MIDI（\(status)）"
+            message = i18n("系统不让连 MIDI（%@）", String(describing: (status)))
             return
         }
-        MIDIInputPortCreateWithBlock(client, "录音" as CFString, &port) { [weak self] packetList, _ in
+        MIDIInputPortCreateWithBlock(client, i18n("录音") as CFString, &port) { [weak self] packetList, _ in
             let data = Self.events(from: packetList)
             guard !data.isEmpty else { return }
             DispatchQueue.main.async { self?.handle(data) }
@@ -250,7 +250,7 @@ final class MIDIRecorder: ObservableObject {
             if let first = found.first { select(first.id) }
         }
         if found.isEmpty {
-            message = "还没看到 MIDI 键盘 —— 接上之后点「刷新」"
+            message = i18n("还没看到 MIDI 键盘 —— 接上之后点「刷新」")
         }
     }
 
@@ -258,7 +258,7 @@ final class MIDIRecorder: ObservableObject {
         var cf: Unmanaged<CFString>?
         MIDIObjectGetStringProperty(endpoint, kMIDIPropertyDisplayName, &cf)
         if let cf { return cf.takeRetainedValue() as String }
-        return "MIDI 设备"
+        return i18n("MIDI 设备")
     }
 
     func select(_ endpoint: MIDIEndpointRef) {
@@ -268,7 +268,7 @@ final class MIDIRecorder: ObservableObject {
         connected = endpoint
         selected = endpoint
         let status = MIDIPortConnectSource(port, endpoint, nil)
-        message = status == noErr ? "" : "连不上这个设备（\(status)）"
+        message = status == noErr ? "" : i18n("连不上这个设备（%@）", String(describing: (status)))
     }
 
     // MARK: - Tap Tempo
@@ -282,7 +282,7 @@ final class MIDIRecorder: ObservableObject {
         lastTaps.append(now)
         if lastTaps.count > 6 { lastTaps.removeFirst(lastTaps.count - 6) }
         guard lastTaps.count >= 2 else {
-            message = "再敲几下就能定速度"
+            message = i18n("再敲几下就能定速度")
             return
         }
         var gaps: [Double] = []
@@ -292,7 +292,7 @@ final class MIDIRecorder: ObservableObject {
         let avg = gaps.reduce(0, +) / Double(gaps.count)
         guard avg > 0.15 else { return }
         bpm = min(300, max(30, 60.0 / avg))
-        message = String(format: "速度定在 %.1f", bpm)
+        message = String(format: i18n("速度定在 %.1f"), bpm)
     }
 
     // MARK: - 录音
@@ -303,7 +303,7 @@ final class MIDIRecorder: ObservableObject {
 
     func startRecording() {
         guard connected != 0 else {
-            message = "先选一个 MIDI 设备"
+            message = i18n("先选一个 MIDI 设备")
             return
         }
         notes = []
@@ -328,7 +328,7 @@ final class MIDIRecorder: ObservableObject {
             self.elapsed = max(0, now.timeIntervalSince(start))
             if self.isCountingIn, now >= start {
                 self.isCountingIn = false
-                if self.message == "预备 —— 听到点了再弹" { self.message = "在录了" }
+                if self.message == "预备 —— 听到点了再弹" { self.message = i18n("在录了") }
             }
         }
     }
@@ -358,7 +358,7 @@ final class MIDIRecorder: ObservableObject {
         displayTimer?.invalidate()
         displayTimer = nil
         if notes.isEmpty {
-            message = "一个音都没录到 —— 确认一下点是不是打完了才开始弹"
+            message = i18n("一个音都没录到 —— 确认一下点是不是打完了才开始弹")
         }
     }
 
@@ -375,7 +375,7 @@ final class MIDIRecorder: ObservableObject {
         noteCount = 0
         elapsed = 0
         recordStartAt = nil
-        message = "这一遍丢掉了"
+        message = i18n("这一遍丢掉了")
     }
 
     private func handle(_ events: [(UInt8, Int, Int)]) {
@@ -459,7 +459,7 @@ final class MIDIRecorder: ObservableObject {
                 self?.stop(pitch: note.pitch)
             }
         }
-        message = "正在放这一遍"
+        message = i18n("正在放这一遍")
     }
 
     // MARK: - 存成 .mid
@@ -470,11 +470,11 @@ final class MIDIRecorder: ObservableObject {
     /// 现在按面板上的速度换算成四分音符数 —— 拖进任何软件都是这个速度。
     func writeMIDI(to url: URL) throws {
         guard !notes.isEmpty else { throw NSError(domain: "midi", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "还没有录到音"]) }
+            userInfo: [NSLocalizedDescriptionKey: i18n("还没有录到音")]) }
         let division = 480
         let total = notes.map { $0.start + $0.duration }.max() ?? 0
         guard total > 0 else { throw NSError(domain: "midi", code: 2,
-            userInfo: [NSLocalizedDescriptionKey: "时长是 0"]) }
+            userInfo: [NSLocalizedDescriptionKey: i18n("时长是 0")]) }
 
         struct Ev { var beat: Double; var on: Bool; var pitch: Int; var velocity: Int }
         var evs: [Ev] = []

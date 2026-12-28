@@ -43,7 +43,7 @@ enum FileName {
         if text.count > maxLength {
             text = trim(truncate(text, to: maxLength))
         }
-        return text.isEmpty ? "未命名" : text
+        return text.isEmpty ? i18n("未命名") : text
     }
 
     /// 截到 `maxLength` 字。

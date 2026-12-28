@@ -119,6 +119,13 @@
   }
   select.sel:focus{border-color:#3a4252}
   .scoresub{font-size:13px;color:var(--dim);margin-top:6px;line-height:1.6}
+  .planbox{margin-top:12px;border:1.5px solid var(--line);border-radius:16px;padding:12px;background:var(--card)}
+  .planrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .planrow>div{flex:1;min-width:70px}
+  .planrow label{display:block;font-size:12px;color:var(--dim);margin-bottom:4px}
+  .plancheck{display:flex;gap:8px;align-items:flex-start;font-size:13px;color:var(--dim);margin:10px 0 0;line-height:1.5}
+  .plancheck input{width:auto;margin-top:4px}
+  #planWrap textarea{min-height:90px}
 </style>
 </head>
 <body>
@@ -153,6 +160,24 @@
   <div style="height:10px"></div>
   <input type="text" id="style" placeholder="也可以自己写，比如：钢琴 民谣 慢">
   <div class="hint" id="styleHint"></div>
+
+  <div class="planbox" id="planWrap" hidden>
+    <button class="chip" id="planBtn">先预览 plan（只出方案）</button>
+    <div class="hint" id="planHint">让它先想 BPM、调、拍号、语言和描述——不出声，也不写谱。</div>
+    <div id="planEdit" hidden>
+      <div class="planrow">
+        <div><label>BPM</label><input id="planBpm" type="text" inputmode="decimal" placeholder="自动"></div>
+        <div><label>调</label><input id="planKey" type="text" placeholder="自动"></div>
+        <div><label>拍号</label><input id="planTs" type="text" inputmode="numeric" placeholder="4"></div>
+        <div><label>语言</label><input id="planLang" type="text" placeholder="自动"></div>
+      </div>
+      <label class="blk" style="margin:12px 0 4px">方案描述</label>
+      <textarea id="planCaption"></textarea>
+      <label class="plancheck"><input type="checkbox" id="planPrompt"> 后面的谱和歌也用这段描述（替换原来的提示词）</label>
+      <div class="hint" id="planStale" hidden style="color:var(--warn)">描述或歌词改过了——这份 plan 还是旧的；要重想就再按「预览 plan」。</div>
+      <button class="chip" id="planClear" style="margin-top:10px">清掉 plan</button>
+    </div>
+  </div>
 
   <div id="durBox" hidden>
     <label class="blk">多长</label>
@@ -256,6 +281,7 @@
   var engineById = {};
   var sel = null;
   var dur = null, steps = null;
+  var plan = null;
   var pollTimer = null, tickTimer = null;
   var startedAt = 0;
 
@@ -392,7 +418,10 @@
   }
 
   function selectEngine(e){
+    if (sel && sel.id !== e.id) clearPlan();
     sel = e;
+    var pw = $('#planWrap');
+    if (pw) pw.hidden = !(e.params && e.params.plan_preview);
     if (e.params.steps) {
       var opts = e.params.steps.options;
       steps = parseInt(localStorage.getItem(LS.steps) || '', 10);
@@ -464,6 +493,66 @@
       : '用中文写就行。';
   }
 
+
+  // ── ACE Music 的 plan 预览（2026-12-21 从电脑工作台搬来）──
+  var PLAN_HINT = '让它先想 BPM、调、拍号、语言和描述——不出声，也不写谱。';
+
+  function clearPlan(){
+    plan = null;
+    var e = $('#planEdit'); if (e) e.hidden = true;
+    ['planBpm','planKey','planTs','planLang','planCaption'].forEach(function(id){
+      var x = $('#' + id); if (x) x.value = '';
+    });
+    var cp = $('#planPrompt'); if (cp) cp.checked = false;
+    var st = $('#planStale'); if (st) st.hidden = true;
+    var hh = $('#planHint'); if (hh) hh.textContent = PLAN_HINT;
+    var b = $('#planBtn'); if (b) b.disabled = false;
+  }
+
+  function planChanged(){
+    if (!plan) return;
+    var st = $('#planStale'); if (!st) return;
+    var stale = $('#style').value.trim() !== plan.baseStyle || $('#lyrics').value !== plan.baseLyrics;
+    st.hidden = !stale;
+  }
+
+  function showPlan(r){
+    var m = r.plan || {};
+    plan = { seed: (r.seed === undefined ? null : r.seed), baseStyle: $('#style').value.trim(), baseLyrics: $('#lyrics').value };
+    $('#planBpm').value = (m.bpm === undefined || m.bpm === null) ? '' : m.bpm;
+    $('#planKey').value = m.keyscale || '';
+    $('#planTs').value = (m.timesignature === undefined || m.timesignature === null) ? '' : String(m.timesignature);
+    var lg = String(m.language || '').toLowerCase();
+    $('#planLang').value = /^[a-z]{2,3}$/.test(lg) ? lg : '';
+    $('#planCaption').value = m.caption || '';
+    $('#planPrompt').checked = false;
+    if (m.duration && sel && sel.params.duration) {
+      dur = Math.max(sel.params.duration.min, Math.min(sel.params.duration.max, Math.round(Number(m.duration))));
+      renderEngineOptions(sel);
+    }
+    $('#planEdit').hidden = false;
+    $('#planStale').hidden = true;
+    $('#planHint').textContent = '方案想好了——想改就改，改完按下面的「出歌」。';
+  }
+
+  $('#planBtn').onclick = function(){
+    if (!sel || sel.id !== 'acemusic') return;
+    var style = $('#style').value.trim();
+    if (!style) { toast('先写一句风格描述'); return; }
+    var btn = $('#planBtn'); btn.disabled = true;
+    $('#planHint').textContent = '正在让 ACE Music 想方案（只出方案，不出声）…';
+    api('/v1/plan-preview', { method: 'POST', body: JSON.stringify({
+      engine: 'acemusic', style: style, lyrics: $('#lyrics').value || '', duration: dur
+    }) }).then(showPlan).catch(function(err){
+      $('#planHint').textContent = '出方案没成：' + (err.message || '');
+      toast(err.message || '没拿到 plan');
+    }).then(function(){ btn.disabled = false; });
+  };
+
+  $('#planClear').onclick = clearPlan;
+  $('#style').addEventListener('input', planChanged);
+  $('#lyrics').addEventListener('input', planChanged);
+
   // ── 出歌 ──
   $('#goBtn').onclick = function(){
     if (!sel) { toast('先选一台引擎'); return; }
@@ -475,6 +564,19 @@
     if (!sel.params.lyrics && !style.trim()) { toast('写一句风格'); return; }
     localStorage.setItem(LS.lyrics + sel.id, lyrics);
     var body = { engine: sel.id, lyrics: lyrics, style: style };
+    if (sel.id === 'acemusic' && plan) {
+      var pc = ($('#planCaption').value || '').trim();
+      if (pc) {
+        body.plan_caption = pc;
+        if ($('#planPrompt').checked) body.plan_caption_prompt = true;
+      }
+      var pb = ($('#planBpm').value || '').trim();
+      if (pb && isFinite(Number(pb))) body.bpm = Number(pb);
+      var pk = ($('#planKey').value || '').trim(); if (pk) body.keyscale = pk;
+      var pt = ($('#planTs').value || '').trim(); if (pt) body.timesignature = pt;
+      var pl = ($('#planLang').value || '').trim().toLowerCase(); if (pl) body.language = pl;
+      if (plan.seed !== null && plan.seed !== undefined) body.seed = plan.seed;
+    }
     if (steps != null) body.steps = steps;
     if (dur != null) body.duration = dur;
     $('#goBtn').disabled = true;

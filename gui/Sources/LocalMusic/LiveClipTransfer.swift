@@ -14,7 +14,7 @@ enum LiveClipTransfer {
     static func send() -> ACETransferResult {
         let script = BackendClient.locateRoot().appendingPathComponent("scripts/live_to_ace.py")
         guard FileManager.default.fileExists(atPath: script.path) else {
-            return .failure("找不到桥的脚本：scripts/live_to_ace.py")
+            return .failure(i18n("找不到桥的脚本：scripts/live_to_ace.py"))
         }
 
         let proc = Process()
@@ -28,7 +28,7 @@ enum LiveClipTransfer {
         do {
             try proc.run()
         } catch {
-            return .failure("桥起不来：\(error.localizedDescription)")
+            return .failure(i18n("桥起不来：%@", String(describing: (error.localizedDescription))))
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()   // 读到进程退出（EOF）
         proc.waitUntilExit()
@@ -39,10 +39,10 @@ enum LiveClipTransfer {
             let lines = text.split(separator: "\n").map(String.init)
                 .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             let tail = lines.suffix(2).joined(separator: "　")
-            return ACETransferResult(ok: true, message: "已送进 ACE。\(tail)")
+            return ACETransferResult(ok: true, message: i18n("已送进 ACE。%@", String(describing: (tail))))
         }
 
         let why = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return .failure("没送成：" + (why.isEmpty ? "退出码 \(proc.terminationStatus)" : why))
+        return .failure(i18n("没送成：") + (why.isEmpty ? i18n("退出码 %@", String(describing: (proc.terminationStatus))) : why))
     }
 }

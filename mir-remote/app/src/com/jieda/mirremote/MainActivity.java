@@ -53,8 +53,8 @@ public class MainActivity extends Activity {
     // 两个地址都试：先出门那条（Tailscale，在家 WiFi 下也通）；
     // 万一把 Tailscale 关了，就落回家里这个。
     static final String[] CANDIDATES = {
-            "http://100.110.118.100:7871",
-            "http://192.168.31.99:7871",
+            "http://100.110.118.100:7875",
+            "http://192.168.31.208:7875",
     };
 
     // 2026-11-19：从外面经 Tailscale 中继绕一圈，2.5 秒常常不够（实测：
@@ -78,7 +78,12 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         sp = getSharedPreferences("mir", MODE_PRIVATE);
         setContentView(buildUi());
-        startProbe(sp.getString("base", ""));
+        String oldBase = sp.getString("base", "");
+        if (oldBase != null && (oldBase.contains(":7871") || oldBase.contains("192.168.31.99"))) {
+            sp.edit().remove("base").apply();
+            oldBase = "";
+        }
+        startProbe(oldBase);
     }
 
     // ─────────────────────────── 界面 ───────────────────────────
@@ -287,7 +292,7 @@ public class MainActivity extends Activity {
         final EditText et = new EditText(this);
         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         et.setText(sp.getString("base", CANDIDATES[0]));
-        et.setHint("例如 100.110.118.100:7871");
+        et.setHint("例如 100.110.118.100:7875");
         new AlertDialog.Builder(this)
                 .setTitle("电脑的地址")
                 .setView(et)
